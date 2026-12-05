@@ -14,5 +14,6 @@ export function memoryStore(entries = []) {
       return { modified: true, etag: put(key, value) };
     },
     delete: async (key) => { data.delete(key); versions.delete(key); },
+    list: async ({ prefix = '' } = {}) => ({ blobs: [...data.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key, etag: versions.get(key) })) }),
   };
 }

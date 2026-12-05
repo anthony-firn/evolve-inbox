@@ -15,6 +15,7 @@ const DISCOVERY_TTL_MS = 3_600_000;
 const TRANSACTION_SECONDS = 600;
 const RANDOM = /^[A-Za-z0-9_-]{43}$/;
 
+const on = (value) => value.trim().toLowerCase() === 'true';
 const loopback = (url) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 function origin(value) {
   let url;
@@ -25,7 +26,7 @@ function origin(value) {
 
 /** null when off; { invalid: SETTING_NAME } when misconfigured. Setting values are never echoed. */
 export function oidcSettings(setting) {
-  if (setting('MAIL_OIDC_ENABLED') !== 'true') return null;
+  if (!on(setting('MAIL_OIDC_ENABLED'))) return null;
   const site = origin(setting('MAIL_SITE_URL'));
   if (!site || site.pathname !== '/') return { invalid: 'MAIL_SITE_URL' };
   const issuer = origin(setting('MAIL_OIDC_ISSUER'));
@@ -42,8 +43,10 @@ export function oidcSettings(setting) {
   if (!Number.isInteger(hours) || hours < 1 || hours > 24) return { invalid: 'MAIL_OIDC_SESSION_HOURS' };
   const claim = setting('MAIL_OIDC_ROLE_CLAIM') || 'groups';
   const scope = new Set(['openid', ...(setting('MAIL_OIDC_SCOPES') || 'openid email profile').split(/\s+/).filter(Boolean)]);
+  // Sessions only stay valid under the configuration that granted them. Changing any of these, or the epoch, ends them all.
+  const fingerprint = createHash('sha256').update(JSON.stringify([issuer.href, clientId, claim, admin, reader, setting('MAIL_OIDC_SESSION_EPOCH')])).digest('hex').slice(0, 16);
   return { site: site.origin, issuer, clientId, clientSecret: setting('MAIL_OIDC_CLIENT_SECRET'), scope: [...scope].join(' '),
-    claim, admin, reader, sessionMs: hours * 3_600_000, redirectUri: site.origin + '/mail/auth/callback' };
+    claim, admin, reader, fingerprint, sessionMs: hours * 3_600_000, redirectUri: site.origin + '/mail/auth/callback' };
 }
 
 export function readCookie(req, name) {
@@ -71,7 +74,7 @@ export function roleFor(config, claims) {
 
 export function createOidc({ setting, store, fetch: request = globalThis.fetch, now = Date.now, log = (message) => console.error(message) }) {
   let discovered = null;
-  const enabled = () => setting('MAIL_OIDC_ENABLED') === 'true';
+  const enabled = () => on(setting('MAIL_OIDC_ENABLED'));
   const settings = () => {
     const config = oidcSettings(setting);
     if (config?.invalid) log(`OIDC sign-in is off until ${config.invalid} is valid.`);
@@ -95,11 +98,18 @@ export function createOidc({ setting, store, fetch: request = globalThis.fetch, 
     return new Response(null, { status: 303, headers });
   };
 
-  async function login(record) {
+  async function login(req, record) {
     const config = settings();
     const headers = new Headers(noStore);
     const deny = (reason) => { record('signin_denied', 'reader', { reason }); return finish(headers, 'failed'); };
     if (config.invalid) return deny('not_configured');
+    // Starting sign-in ends the session this browser holds. This is a same-origin navigation, so the Strict cookie
+    // arrives here; it would not arrive at the callback, which the provider reaches by a cross-site redirect.
+    const previous = readCookie(req, SESSION_COOKIE);
+    if (RANDOM.test(previous)) {
+      try { await store().delete(sessionKey(previous)); } catch { record('storage_unavailable', 'reader'); return finish(headers, 'failed'); }
+      headers.append('Set-Cookie', cookie(SESSION_COOKIE, '', 0, 'Strict'));
+    }
     let as;
     try { as = await discover(config); } catch (error) { return deny(unreachable(error) ? 'idp_unavailable' : 'not_configured'); }
     const state = oauth.generateRandomState(), nonce = oauth.generateRandomNonce(), verifier = oauth.generateRandomCodeVerifier();
@@ -145,22 +155,33 @@ export function createOidc({ setting, store, fetch: request = globalThis.fetch, 
     const actor = actorId(claims.iss, claims.sub);
     const { role, denied } = roleFor(config, claims);
     if (denied) return deny(denied, actor);
+    const s = store();
     try {
-      const s = store();
-      // A new ID at every sign-in; whatever session this browser presented is revoked.
-      const previous = readCookie(req, SESSION_COOKIE);
-      if (RANDOM.test(previous)) await s.delete(sessionKey(previous));
+      // A new random ID at every sign-in, so a session ID is never reused or chosen by someone else.
       const id = randomBytes(32).toString('base64url');
       const created = now();
       const name = [claims.name, claims.preferred_username, claims.email].find((v) => typeof v === 'string' && v) ?? '';
-      if (!await writeJSON(s, sessionKey(id), { actor, role, name: name.slice(0, 120), created, expires: created + config.sessionMs }, { onlyIfNew: true })) throw new Error('Session collision');
+      const session = { actor, role, name: name.slice(0, 120), config: config.fingerprint, created, expires: created + config.sessionMs };
+      if (!await writeJSON(s, sessionKey(id), session, { onlyIfNew: true })) throw new Error('Session collision');
       headers.append('Set-Cookie', cookie(SESSION_COOKIE, id, config.sessionMs / 1000, 'Strict'));
     } catch {
       record('storage_unavailable', 'reader');
       return finish(headers, 'failed');
     }
     record('signin_succeeded', 'reader', { actor, role });
+    await sweep(s).catch(() => { /* Cleanup is retried at the next sign-in. */ });
     return finish(headers);
+  }
+
+  // Browsers drop the cookie when its session expires, so expired records are seldom presented again.
+  // Clear them at each sign-in: one query for PostgreSQL, one read per session record for Blobs.
+  async function sweep(s) {
+    if (s.deleteExpiredSessions) return s.deleteExpiredSessions(now());
+    const { blobs = [] } = (await s.list?.({ prefix: 'security/session/' })) ?? {};
+    for (const { key } of blobs) {
+      const session = await s.get(key, { type: 'json' });
+      if (session && !(session.expires > now())) await s.delete(key);
+    }
   }
 
   // Cookies are ambient, so cookie-authenticated requests must come from the inbox's own pages.
@@ -170,13 +191,13 @@ export function createOidc({ setting, store, fetch: request = globalThis.fetch, 
     return req.method === 'GET' || req.method === 'HEAD' || req.headers.get('origin') === config.site;
   }
 
-  async function lookup(id) {
+  async function lookup(id, config) {
     if (!RANDOM.test(id)) return null;
     const s = store();
     const key = sessionKey(id);
     const session = await s.get(key, { type: 'json' });
     if (!session || !/^[0-9a-f]{16}$/.test(session.actor) || !['reader', 'admin'].includes(session.role)) return null;
-    if (!(session.expires > now())) { await s.delete(key); return null; }
+    if (!(session.expires > now()) || session.config !== config.fingerprint) { await s.delete(key); return null; }
     return { key, session };
   }
 
@@ -187,7 +208,7 @@ export function createOidc({ setting, store, fetch: request = globalThis.fetch, 
     async route(req, record) {
       const { pathname } = new URL(req.url);
       if (!enabled()) return new Response('not found', { status: 404 });
-      if (pathname === '/mail/auth/login' && req.method === 'GET') return login(record);
+      if (pathname === '/mail/auth/login' && req.method === 'GET') return login(req, record);
       if (pathname === '/mail/auth/callback' && req.method === 'GET') return callback(req, record);
       if (pathname === '/mail/auth/logout' && req.method === 'POST') {
         const config = settings();
@@ -196,7 +217,7 @@ export function createOidc({ setting, store, fetch: request = globalThis.fetch, 
         if (config.invalid) return new Response('{"ok":true}', { headers });
         if (!sameOrigin(req, config)) { record('access_denied', 'reader', { reason: 'origin' }); return json({ error: 'Sign out from the inbox page.' }, 403); }
         try {
-          const found = await lookup(readCookie(req, SESSION_COOKIE));
+          const found = await lookup(readCookie(req, SESSION_COOKIE), config);
           if (found) { await store().delete(found.key); record('signout', 'reader', { actor: found.session.actor }); }
         } catch { record('storage_unavailable', 'reader'); return json({ error: 'Sign-out could not be saved. Please retry.' }, 503); }
         return new Response('{"ok":true}', { headers });
@@ -210,7 +231,7 @@ export function createOidc({ setting, store, fetch: request = globalThis.fetch, 
       const id = readCookie(req, SESSION_COOKIE);
       if (config.invalid || !id) return { response: json({ error: 'Sign in to open this inbox.' }, 401) };
       let found;
-      try { found = await lookup(id); } catch {
+      try { found = await lookup(id, config); } catch {
         record('storage_unavailable', 'reader');
         return { response: json({ error: 'Authentication storage is unavailable. Please retry.' }, 503) };
       }

@@ -41,7 +41,10 @@ export function createInbox({
   return async (req, context = {}) => {
     const record = (event, surface, details) => auditEvent(audit, event, surface, now(), details);
     const { pathname } = new URL(req.url);
-    const passwordLogin = setting('MAIL_PASSWORD_LOGIN') !== 'off';
+    // Only "on" (the default when unset) keeps the shared password; any other value turns it off.
+    const passwordSetting = setting('MAIL_PASSWORD_LOGIN').trim().toLowerCase();
+    const passwordLogin = passwordSetting === '' || passwordSetting === 'on';
+    if (passwordSetting !== '' && passwordSetting !== 'on' && passwordSetting !== 'off') console.error('MAIL_PASSWORD_LOGIN must be on or off; password sign-in is off until it is.');
 
     if (pathname.startsWith('/mail/auth/')) return oidc.route(req, record);
 

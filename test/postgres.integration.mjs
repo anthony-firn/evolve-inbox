@@ -75,6 +75,12 @@ await test('PostgreSQL storage contract against a real database', async (t) => {
     assert.deepEqual(await store.get(key), session);
     await store.delete(key);
     assert.equal(await store.get(key), null);
+    const live = 'security/session/' + 'b'.repeat(64), expired = 'security/session/' + 'c'.repeat(64);
+    await store.setJSON(live, { ...session, expires: 5000 }, { onlyIfNew: true });
+    await store.setJSON(expired, { ...session, expires: 1000 }, { onlyIfNew: true });
+    await store.deleteExpiredSessions(1000);
+    assert.equal(await store.get(expired), null);
+    assert.deepEqual((await store.get(live)).expires, 5000);
     await assert.rejects(store.delete('msg/mail-000000000001'), TypeError);
   });
   await t.test('the real handler can receive, list, read and delete using the adapter', async () => {

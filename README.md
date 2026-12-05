@@ -109,7 +109,8 @@ Nothing changes until you set `MAIL_OIDC_ENABLED=true`. Register a web applicati
 | `MAIL_OIDC_ROLE_CLAIM` | default `groups` |
 | `MAIL_OIDC_SCOPES` | default `openid email profile`; add `groups` if your provider needs it |
 | `MAIL_OIDC_SESSION_HOURS` | default `8` (1 to 24) |
-| `MAIL_PASSWORD_LOGIN` | default `on`; set `off` once provider sign-in works |
+| `MAIL_OIDC_SESSION_EPOCH` | optional; change it to end every session at once |
+| `MAIL_PASSWORD_LOGIN` | default `on`; set `off` once provider sign-in works (only `on` keeps the password) |
 
 Readers can list and read mail. Admins can also delete messages and see setup status. While password sign-in is on, the shared password acts as an admin. The CLI and the doctor's authenticated check need the password, so they stop working when it is off. Serve the inbox from an origin that hosts nothing else.
 

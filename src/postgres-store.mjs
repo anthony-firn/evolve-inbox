@@ -86,6 +86,9 @@ export function createPostgresStore(pool) {
       }
       return result.rowCount ? { modified: true, etag: String(result.rows[0].revision) } : { modified: false };
     },
+    async deleteExpiredSessions(now) {
+      await pool.query(`DELETE FROM evolve_inbox_state WHERE key LIKE 'security/session/%' AND NOT (value->>'expires')::numeric > $1`, [now]);
+    },
     async delete(key) {
       if (!key.startsWith('security/')) throw new TypeError('Use deleteMessage for mail');
       await pool.query('DELETE FROM evolve_inbox_state WHERE key=$1', [key]);

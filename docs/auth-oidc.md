@@ -1,6 +1,6 @@
 # Sign-in with an identity provider (OIDC)
 
-Status: implemented in 0.4. Off by default. With `MAIL_OIDC_ENABLED` unset, every route, header and response stays as it is in 0.3.
+Status: implemented in 0.4. Off by default. With `MAIL_OIDC_ENABLED` unset, the `/mail/auth/*` routes don't exist and every 0.3 route behaves as before. The one addition is `GET /mail/api/session`, which tells an already-authenticated caller who they are.
 
 ## Why
 
@@ -46,7 +46,7 @@ All settings are server-side environment variables. None are committed to the re
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MAIL_OIDC_ENABLED` | unset (off) | `true` turns on IdP sign-in. Any other value keeps 0.3 behavior. |
+| `MAIL_OIDC_ENABLED` | unset (off) | `true` (any case) turns on IdP sign-in. Any other value keeps it off. |
 | `MAIL_SITE_URL` | (existing) | The inbox's HTTPS origin. The redirect URI is `MAIL_SITE_URL/mail/auth/callback`. Browsers must send it as the `Origin` of state-changing requests. Never derived from request headers. |
 | `MAIL_OIDC_ISSUER` | required | Exact issuer identifier, such as `https://example.okta.com/oauth2/default`. HTTPS only. Plain HTTP is accepted only for loopback hosts, which the local mock IdP uses. |
 | `MAIL_OIDC_CLIENT_ID` | required | The client ID registered at the IdP. |
@@ -55,7 +55,8 @@ All settings are server-side environment variables. None are committed to the re
 | `MAIL_OIDC_ROLE_CLAIM` | `groups` | The top-level ID token claim holding group names, group IDs or roles. It may be a string or an array of strings. |
 | `MAIL_OIDC_ROLES` | required | JSON mapping roles to claim values, such as `{"admin":["inbox-admins"],"reader":["inbox-readers"]}`. |
 | `MAIL_OIDC_SESSION_HOURS` | `8` | Absolute session lifetime, a whole number from 1 to 24. |
-| `MAIL_PASSWORD_LOGIN` | `on` | `off` refuses the shared `MAIL_PASSWORD`, including for the CLI and doctor. Turn it off after confirming IdP sign-in works. |
+| `MAIL_OIDC_SESSION_EPOCH` | unset | Any label, such as a date. Changing it ends every IdP session, for example after an incident. |
+| `MAIL_PASSWORD_LOGIN` | `on` | `off` refuses the shared `MAIL_PASSWORD`, including for the CLI and doctor. Turn it off after confirming IdP sign-in works. Only `on` keeps the password (case and spaces ignored). Any other value turns it off, and the log names the setting. |
 
 Invalid configuration fails closed. If `MAIL_OIDC_ENABLED=true` but a setting is missing or malformed, nobody can sign in through the IdP. The function log names the bad setting without its value, and the audit log records `signin_denied` with the reason `not_configured`. Password sign-in is unaffected.
 
@@ -99,7 +100,7 @@ sequenceDiagram
     B->>I: fetch /mail/api/... (session cookie)
 ```
 
-1. **Login.** The inbox generates a 32-byte `state`, `nonce` and PKCE `code_verifier`. It stores them together in a short-lived transaction cookie and redirects to the IdP. The redirect carries `response_type=code`, `code_challenge_method=S256`, the exact configured `redirect_uri` and the configured scopes. Nothing is written to storage before a successful sign-in, so anonymous traffic can't fill the store.
+1. **Login.** The inbox generates a 32-byte `state`, `nonce` and PKCE `code_verifier`. It stores them together in a short-lived transaction cookie and redirects to the IdP. The redirect carries `response_type=code`, `code_challenge_method=S256`, the exact configured `redirect_uri` and the configured scopes. If the browser presents a session cookie, that session is deleted and the cookie cleared first. Login is a same-origin navigation, so the `SameSite=Strict` cookie arrives here, but not at the callback. Nothing is written to storage before a successful sign-in, so anonymous traffic can't fill the store.
 2. **Callback.** The transaction cookie is cleared on every outcome, which makes the callback single-use. The response must:
    - carry `state` equal to the cookie's value;
    - carry no duplicate parameters;
@@ -113,10 +114,10 @@ sequenceDiagram
    - **Subject and nonce.** `sub` must be present, and `nonce` must equal the transaction nonce.
 5. **Role mapping.** The configured claim is read from the validated ID token. If the claim is `email`, the token must also say `email_verified: true`.
 6. **Session.** The inbox:
-   - revokes any session cookie the browser already presented, so a session ID is never reused across sign-ins;
-   - creates a new random ID;
-   - stores the session record;
-   - sets the cookie and redirects to the fixed path `/mail/`.
+   - creates a new random ID, so a session ID is never reused or chosen by anyone else;
+   - stores the session record with a fingerprint of the configuration that granted it;
+   - sets the cookie and redirects to the fixed path `/mail/`;
+   - clears out expired session records.
 
 Errors redirect to `/mail/?signin=failed` or `/mail/?signin=denied`. Those are fixed values; no IdP text is reflected.
 
@@ -125,11 +126,12 @@ Errors redirect to `/mail/?signin=failed` or `/mail/?signin=denied`. Those are f
 | Property | Value |
 | --- | --- |
 | Cookie | `__Host-inbox-session`: 32 random bytes, base64url. `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=<lifetime>`. The `__Host-` prefix stops sibling subdomains or plain-HTTP responses from setting or overwriting it. |
-| Server record | `security/session/<SHA-256 of the ID>` holds actor, role, display name, creation time and expiry. Hashing the key means a copy of storage doesn't yield usable cookies. It works with Netlify Blobs and the optional PostgreSQL store. |
+| Server record | `security/session/<SHA-256 of the ID>` holds actor, role, display name, configuration fingerprint, creation time and expiry. Hashing the key means a copy of storage doesn't yield usable cookies. It works with Netlify Blobs and the optional PostgreSQL store. |
 | Lifetime | Absolute, 8 hours by default. There is no sliding renewal. Roles are fixed at sign-in, so an IdP group change applies at the next sign-in. |
-| Rotation | Every sign-in issues a new ID and deletes any session the browser presented (session fixation). There is no rotation within a session. Concurrent requests from one tab would race a rotation and sign people out, and a stolen cookie is usable at once, so rotation would add little over a short absolute lifetime and server-side revocation. |
-| Sign-out | `POST /mail/auth/logout` from the inbox origin deletes the server record and expires the cookie. Expired records are deleted when next presented. |
-| Kill switch | Turning `MAIL_OIDC_ENABLED` off and redeploying makes every existing session unusable at once. |
+| Rotation | Every sign-in issues a new ID, and starting a sign-in deletes the session the browser holds (session fixation). There is no rotation within a session. Concurrent requests from one tab would race a rotation and sign people out, and a stolen cookie is usable at once, so rotation would add little over a short absolute lifetime and server-side revocation. |
+| Sign-out | `POST /mail/auth/logout` from the inbox origin deletes the server record and expires the cookie. |
+| Cleanup | Browsers drop the cookie when the session expires, so each successful sign-in deletes expired records. PostgreSQL does this in one query; Blobs reads each session record, which is cheap for a team-sized inbox. |
+| Kill switch | Changing `MAIL_OIDC_SESSION_EPOCH`, the issuer, the client ID, the role claim or the role mapping ends every session for good. A session is valid only under the configuration fingerprint it was created with. Turning `MAIL_OIDC_ENABLED` off makes sessions unusable while it is off. They come back if it is turned on again unchanged, so change the epoch too when revoking. |
 | Transaction cookie | `__Host-inbox-oidc` holds `state.nonce.verifier`. `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`. Lax is required so it comes back on the IdP's cross-site redirect. It is unsigned on purpose. The `__Host-` prefix means only this origin can set it, its values are random and checked against the IdP's responses, and it holds no redirect target. |
 
 An authenticated API request costs one store read, the session lookup. Session IDs have 256 bits of entropy, so session requests skip the password throttle, which exists to slow guessing of a human-chosen secret.
@@ -177,11 +179,11 @@ To find who an `actor` is, compute it from the IdP's subject for that user, for 
 | Mix-up attacks | One configured issuer. The discovered `issuer` must match it. The `iss` response parameter (RFC 9207) must match when present, and must be present when the IdP advertises support. ID token `iss` must match exactly. | wrong `iss` parameter |
 | JWKS rotation and key injection | Keys come only from the discovered `jwks_uri` over TLS and are cached up to 5 minutes. An unknown `kid` causes a refetch when the cache is at least 60 seconds old, which also limits refetches an attacker can cause. A key that isn't in the IdP's JWKS is never trusted. | rotation picks up a new key; foreign key refused |
 | Session theft | `HttpOnly`, `Secure`, `__Host-`, absolute lifetime and server-side revocation. Dedicated-origin rule, and attachments are never rendered. | cookie attributes, sign-out revokes, expiry |
-| Session fixation | New ID at every sign-in; any presented ID is revoked. | second sign-in revokes the first |
+| Session fixation | New random ID at every sign-in. Starting a sign-in revokes the session the browser holds. | a new sign-in revokes the previous session |
 | Account confusion through unverified email (the "nOAuth" class) | Identity is `iss` + `sub`, never email. Mapping roles on `email` requires `email_verified: true`. | unverified email refused |
-| Stale access after offboarding | Roles are evaluated at each sign-in, and sessions end within the lifetime. Turning OIDC off revokes all sessions. SCIM deprovisioning is a follow-up. | expiry |
+| Stale access after offboarding, or after a mapping mistake | Roles are evaluated at each sign-in, and sessions end within the lifetime. Changing the epoch or the role mapping revokes every session. SCIM deprovisioning is a follow-up. | expiry, configuration changes |
 | IdP outage | Fails closed for IdP sign-in. The password fallback stays available unless `MAIL_PASSWORD_LOGIN=off`. | discovery failure |
-| Storage exhaustion by anonymous users | No writes before a validated sign-in. Login and callback failures write nothing. | (by construction) |
+| Storage exhaustion by anonymous users | No writes before a validated sign-in. Login and callback failures write nothing. Expired records are cleared at each sign-in. | expired records cleared |
 | Personal data in logs | Pseudonymous `actor` and closed reason codes. Tokens, codes, cookies, emails, names and subjects are never logged. | audit privacy assertions |
 
 **Out of scope.** These are not defended here:
@@ -230,7 +232,7 @@ The mock is test-only code in `test/mock-idp.mjs`. The unit tests drive it throu
 4. Sign in as an admin and as a reader. Check that a reader can't delete. Check the audit events in the function log.
 5. When IdP sign-in is trusted, set `MAIL_PASSWORD_LOGIN=off` and redeploy. The CLI and the doctor's authenticated check need the password, so they stop working.
 
-**Rollback.** Unset `MAIL_OIDC_ENABLED` and redeploy. Existing sessions stop working at once, and password sign-in works as before (unless it was turned off).
+**Rollback.** Unset `MAIL_OIDC_ENABLED` and redeploy. Existing sessions stop working at once, and password sign-in works as before (unless it was turned off). To revoke every session permanently, also change `MAIL_OIDC_SESSION_EPOCH`.
 
 **IdP notes.** These come from each provider's documentation; only the mock IdP is tested here.
 

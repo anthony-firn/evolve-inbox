@@ -28,8 +28,9 @@ function setup(overrides = {}, idpOptions = {}) {
     return handle(new Request(new URL(path, SITE), { method, headers: { ...(cookie ? { cookie } : {}), ...headers } }), { ip: '192.0.2.10' });
   };
   const as = (session, path = '/mail/api/messages', init = {}) => call(path, { ...init, cookies: { [SESSION_COOKIE]: session } });
-  async function signIn(user = 'avery', { cookies = {}, callback = (url) => url } = {}) {
-    const start = await call('/mail/auth/login');
+  // Like a browser: the Strict session cookie reaches /mail/auth/login (same origin) but not the provider's cross-site redirect back.
+  async function signIn(user = 'avery', { session, cookies = {}, callback = (url) => url } = {}) {
+    const start = await call('/mail/auth/login', { cookies: { [SESSION_COOKIE]: session } });
     const transaction = cookieValue(start, TRANSACTION_COOKIE);
     const authorized = await idp.handle(new Request(start.headers.get('location') + '&user=' + user));
     const target = callback(new URL(authorized.headers.get('location')));
@@ -205,10 +206,11 @@ test('sign-in never redirects anywhere but the inbox', async () => {
   assert.equal(location, '/mail/');
 });
 
-test('each sign-in issues a new session and revokes the one presented; sign-out deletes it', async () => {
+test('starting a new sign-in ends the session the browser holds; each sign-in gets a new ID; sign-out deletes it', async () => {
   const { as, call, signIn, sessions, last } = setup();
   const first = (await signIn('avery')).session;
-  const second = (await signIn('avery', { cookies: { [SESSION_COOKIE]: first } })).session;
+  const { start, session: second } = await signIn('avery', { session: first });
+  assert.match(cookieHeader(start, SESSION_COOKIE), /^__Host-inbox-session=; Path=\/; Max-Age=0;/);
   assert.notEqual(second, first);
   assert.equal(sessions(), 1);
   assert.equal((await as(first)).status, 401);
@@ -240,6 +242,36 @@ test('sessions end at their absolute lifetime', async (t) => {
   assert.equal(sessions(), 0, 'an expired session is deleted when next presented');
 });
 
+test('changing the issuer, client, role claim, role mapping or session epoch ends every session', async () => {
+  const changes = { MAIL_OIDC_ROLES: JSON.stringify({ admin: ['inbox-owners'], reader: ['inbox-readers'] }), MAIL_OIDC_ROLE_CLAIM: 'roles',
+    MAIL_OIDC_CLIENT_ID: 'another-client', MAIL_OIDC_ISSUER: 'https://other-idp.example.test', MAIL_OIDC_SESSION_EPOCH: '2026-12-05' };
+  for (const [name, value] of Object.entries(changes)) {
+    const { as, signIn, settings, sessions } = setup();
+    const { session } = await signIn('avery');
+    settings[name] = value;
+    assert.equal((await as(session)).status, 401, name);
+    assert.equal(sessions(), 0, name);
+  }
+  const { as, signIn, settings } = setup();
+  const { session } = await signIn('riley');
+  settings.MAIL_OIDC_ENABLED = '';
+  assert.equal((await as(session)).status, 401, 'sessions are unusable while OIDC is off');
+  settings.MAIL_OIDC_ENABLED = 'true';
+  settings.MAIL_OIDC_SESSION_EPOCH = 'after-incident';
+  assert.equal((await as(session)).status, 401, 'a new epoch keeps them ended when OIDC returns');
+});
+
+test('expired session records are cleared at the next sign-in', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-05T12:00:00Z') });
+  const { signIn, sessions } = setup({ MAIL_OIDC_SESSION_HOURS: '1' });
+  await signIn('riley');
+  await signIn('avery');
+  assert.equal(sessions(), 2);
+  t.mock.timers.tick(3_600_000);
+  await signIn('avery');
+  assert.equal(sessions(), 1, 'only the new session remains');
+});
+
 test('cookie-authenticated requests must come from the inbox origin; Authorization headers take the password path', async () => {
   const { as, signIn, last, store } = setup();
   const session = (await signIn('avery')).session;
@@ -253,11 +285,17 @@ test('cookie-authenticated requests must come from the inbox origin; Authorizati
   assert.equal((await as(session, '/mail/api/messages', { headers: { Authorization: 'Bearer wrong' } })).status, 401);
 });
 
-test('MAIL_PASSWORD_LOGIN=off refuses the shared password while IdP sign-in keeps working', async () => {
+test('MAIL_PASSWORD_LOGIN=off refuses the shared password while IdP sign-in keeps working', async (t) => {
   const on = setup();
   assert.equal((await on.call('/mail/api/messages', { headers: { Authorization: 'Bearer fictional-reader-password' } })).status, 200);
   const off = setup({ MAIL_PASSWORD_LOGIN: 'off' });
   assert.equal((await off.call('/mail/api/messages', { headers: { Authorization: 'Bearer fictional-reader-password' } })).status, 401);
+  const logged = t.mock.method(console, 'error', () => {});
+  for (const [value, status] of [[' On ', 200], ['OFF', 401], [' off ', 401], ['false', 401], ['0', 401]]) {
+    const { call } = setup({ MAIL_PASSWORD_LOGIN: value });
+    assert.equal((await call('/mail/api/messages', { headers: { Authorization: 'Bearer fictional-reader-password' } })).status, status, value);
+  }
+  assert.ok(logged.mock.calls.some((c) => c.arguments[0].startsWith('MAIL_PASSWORD_LOGIN must be on or off')), 'unclear values fail closed and are logged');
   assert.match(await (await off.call('/mail')).text(), /const signIn = \{"oidc":true,"password":false\};/);
   assert.equal((await off.as((await off.signIn('riley')).session)).status, 200);
 });
