@@ -22,7 +22,8 @@ try {
         ...(body ? { body, duplex: 'half' } : {}) });
       // Do not trust caller-controlled X-Forwarded-For. Reverse-proxy clients share its socket budget.
       const result = await handle(request, { ip: req.socket.remoteAddress });
-      res.writeHead(result.status, Object.fromEntries(result.headers));
+      // Object.fromEntries keeps only the last Set-Cookie; sign-in sets two.
+      res.writeHead(result.status, { ...Object.fromEntries(result.headers), ...(result.headers.has('set-cookie') ? { 'set-cookie': result.headers.getSetCookie() } : {}) });
       if (result.body) Readable.fromWeb(result.body).pipe(res); else res.end();
     } catch {
       if (!res.headersSent) res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

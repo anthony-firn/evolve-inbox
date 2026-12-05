@@ -1,13 +1,14 @@
 # Security and operational boundaries
 
-Evolve Inbox is a receiving mailbox for one owner. The public demonstration has fictional messages and no mailbox API calls. It is not an email sending service, identity provider, or multi-user mail platform.
+Evolve Inbox is a receiving mailbox for one owner, or for a small team signing in through its identity provider. The public demonstration has fictional messages and no mailbox API calls. It is not an email sending service, an identity provider or a full multi-user mail platform.
 
 ```mermaid
 flowchart LR
     Sender[External sender] --> Forward[Forward Email: SMTP and parsing]
     Forward -->|Separate webhook secret| Inbound[Inbound function]
     Inbound --> Mail[Netlify Blobs: message objects and index]
-    Browser[Owner browser] -->|Bearer reader password| Reader[Reader API]
+    Browser[Owner or team browser] -->|Bearer reader password, or session cookie| Reader[Reader API]
+    Reader -.->|Optional OIDC: discovery, token, JWKS| IdP[Identity provider]
     Reader --> Reservations[Blobs: shared authentication reservations]
     Reader --> Mail
     Reader --> Logs[Structured function logs]
@@ -20,7 +21,8 @@ flowchart LR
 - The owner authenticates to the reader API with a separate `MAIL_PASSWORD`. Keep both random and private. Passwords are stored in server environment settings and in the owner's tab session storage, not in the static demo.
 - Only Netlify's handler `context.ip` selects the authentication bucket. User-supplied forwarding headers are ignored. Another adapter must supply a trusted context; requests without it share the fallback bucket.
 - Message bodies, subjects and attachments are untrusted. HTML opens in a sandbox with remote images and scripts blocked. The reader's policy allows only its own script (by hash). Attachments are always handed to the browser as `application/octet-stream`, so they download rather than render in the inbox origin, even if opened in a new tab. Attachments are not scanned for malware.
-- Hosting and forwarding accounts can access mail. Messages are not end-to-end encrypted. A compromised account or reader password can expose and delete mail. There is no MFA, account separation, or recovery service.
+- With [identity provider sign-in](auth-oidc.md) on, each person authenticates at the provider, which owns MFA, recovery and offboarding. The inbox keeps a server-side session behind an `HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-` cookie and checks the person's reader or admin role on every API route. Cookie requests must come from the inbox origin. Serve the inbox from an origin that hosts nothing else, because any script on that origin could use the session.
+- Hosting and forwarding accounts can access mail. Messages are not end-to-end encrypted. A compromised account, reader password or admin session can expose and delete mail. With the shared password alone there is no MFA, account separation or recovery service.
 
 ## Shared authentication reservations
 
@@ -48,7 +50,7 @@ Setting a previous secret equal to either credential of the other role is reject
 
 ## Audit events
 
-`evolve-inbox.audit.v1` events contain exactly `schema`, UTC `at`, `event`, and `surface` (`reader` or `inbound`). Events cover rejected or throttled authentication, previous-credential use, accepted deliveries, deletion, and unavailable storage. They never include request objects, URLs, IPs, tokens, message IDs, addresses, subjects, content, attachments, or exception text. Normal successful reads are not logged.
+`evolve-inbox.audit.v1` events contain `schema`, UTC `at`, `event`, and `surface` (`reader` or `inbound`). Events cover rejected or throttled authentication, previous-credential use, accepted deliveries, deletion, and unavailable storage. Identity provider sign-in adds `signin_succeeded`, `signin_denied`, `signout` and `access_denied`, with up to three more closed fields: a pseudonymous 16-hex `actor`, a `role` and a `reason` code (see [auth-oidc.md](auth-oidc.md#audit-events)). Events never include request objects, URLs, IPs, tokens, cookies, message IDs, addresses, names, subjects, content, attachments, or exception text. Password and webhook events are unchanged. Normal successful reads are not logged.
 
 The default sink emits JSON to function logs. These events are best effort: a broken sink does not interrupt mail delivery or change authentication results. They are not an immutable audit ledger or evidence of exactly-once delivery. Provider access-log metadata is separate; because the inbound capability is in a URL path, restrict access-log access and review provider redaction and retention. Configure log retention/export and access restrictions in the hosting account; no separate audit database is created.
 
@@ -58,5 +60,6 @@ The default sink emits JSON to function logs. These events are best effort: a br
 - [Inbox tests](../test/inbox.test.mjs): authentication, concurrent deliveries/deletion, idempotent retries, interrupted saves, malformed payloads, restrictive rendering headers and legacy message compatibility.
 - [Client tests](../test/client.test.mjs) and [type checks](../test/client-types.mts): safe headers, no redirects/retries, typed errors, cancellation and TypeScript imports.
 - [CLI tests](../test/cli.test.mjs): private file modes, refusal to overwrite, JSON output, staged rotation and no printed credentials.
+- [OIDC tests](../test/oidc.test.mjs) against an in-process [mock provider](../test/mock-idp.mjs), plus the browser sign-in flow. They cover PKCE, state, nonce and mix-up checks, bad signatures, wrong audiences, expired tokens, `alg: none` and HMAC tokens, code replay, key rotation, role mapping, cross-site requests, session rotation, expiry and sign-out, fail-closed configuration and audit privacy.
 
-Messages and the index are separate objects, not a transaction. The index lists at most 2,000 messages; older bodies have no automated retention policy. Provider retries can repair a body saved before an interrupted index update. Matching Message-ID, content and recipients deduplicate retries; messages without an ID cannot reliably be deduplicated. Deletion failures can leave partial state and require an operator retry. Backups, recovery testing, malware scanning, outbound mail and MFA remain outside this release.
+Messages and the index are separate objects, not a transaction. The index lists at most 2,000 messages; older bodies have no automated retention policy. Provider retries can repair a body saved before an interrupted index update. Matching Message-ID, content and recipients deduplicate retries; messages without an ID cannot reliably be deduplicated. Deletion failures can leave partial state and require an operator retry. Backups, recovery testing, malware scanning and outbound mail remain outside this release. MFA is available only through an identity provider.

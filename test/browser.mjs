@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createInbox } from '../src/inbox.mjs';
 import { messages } from '../demo/messages.mjs';
+import { startOidcDev } from './oidc-dev.mjs';
 
 // Fictional fixtures only; browser tests exercise the real authenticated handler.
 const mailData = new Map([
@@ -161,7 +162,59 @@ try {
   assert.equal(await live.evaluate(() => document.body.classList.contains('reading')), false);
   assert.deepEqual(errors, [], 'authenticated reader handles failures without unhandled browser errors');
   assert.deepEqual(outbound, [], 'browser checks make no external requests');
-  console.log('Browser checks passed: demo, search, attachments, mobile layout, HTML isolation, authentication, setup status, late responses, retry, delete and lock.');
+
+  // Identity provider sign-in, end to end: the inbox (127.0.0.1) and the mock provider (localhost) are different sites.
+  const dev = await startOidcDev();
+  try {
+    const sso = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const external = [];
+    await sso.route('**/*', (route) => {
+      const target = new URL(route.request().url());
+      if (target.origin !== dev.site && target.origin !== dev.issuer) { external.push(target.href); return route.abort(); }
+      return route.continue();
+    });
+    const page = await sso.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('dialog', (dialog) => dialog.accept());
+    const signIn = async (name) => {
+      await page.getByRole('button', { name: 'Sign in with your organization', exact: true }).click();
+      await page.getByRole('link', { name }).click();
+    };
+    await page.goto(dev.site + '/mail');
+    assert.equal(await page.getByRole('textbox', { name: 'Inbox password' }).count(), 0, 'the password form is hidden when password login is off');
+    await signIn('Riley Example');
+    await page.getByRole('heading', { name: 'Example Team inbox (3)', exact: true }).waitFor();
+    await page.getByText('Riley Example · reader', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Setup status' }).count(), 0, 'readers do not see admin controls');
+    await page.getByRole('button', { name: /Your new inbox is ready/ }).click();
+    await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).count(), 0, 'readers cannot delete');
+    const session = (await sso.cookies(dev.site)).find((c) => c.name === '__Host-inbox-session');
+    assert.deepEqual([session.httpOnly, session.secure, session.sameSite, session.path], [true, true, 'Strict', '/']);
+    assert.equal(await page.evaluate(() => document.cookie), '', 'scripts cannot read the session cookie');
+    assert.equal(await page.evaluate(async () => (await fetch('/mail/api/messages/demo-checks-003', { method: 'DELETE' })).status), 403, 'the server refuses a reader delete');
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByText('You’re signed out of the inbox.', { exact: false }).waitFor();
+    assert.equal((await sso.cookies(dev.site)).some((c) => c.name === '__Host-inbox-session'), false);
+
+    await signIn('Avery Example');
+    await page.getByText('Avery Example · admin', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /A message with a failed sender check/ }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('heading', { name: 'Example Team inbox (2)', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+
+    await signIn('Casey Example');
+    await page.getByText('Your account isn’t in a group that can open this inbox.', { exact: false }).waitFor();
+    assert.equal(new URL(page.url()).search, '', 'the sign-in outcome is removed from the address bar');
+    assert.deepEqual(dev.events.map((e) => e.event), ['signin_succeeded', 'access_denied', 'signout', 'signin_succeeded', 'message_deleted', 'signout', 'signin_denied']);
+    assert.deepEqual(external, [], 'sign-in makes no requests beyond the inbox and its provider');
+    assert.deepEqual(errors, [], 'IdP sign-in has no browser errors');
+    await sso.close();
+  } finally {
+    await dev.close();
+  }
+  console.log('Browser checks passed: demo, search, attachments, mobile layout, HTML isolation, authentication, setup status, late responses, retry, delete, lock and IdP sign-in with roles.');
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

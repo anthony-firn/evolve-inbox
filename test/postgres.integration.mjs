@@ -67,6 +67,16 @@ await test('PostgreSQL storage contract against a real database', async (t) => {
     assert.equal(reservations.filter((r) => r.release).length, 20);
     assert.equal(reservations.filter((r) => r.retryAfter).length, 10);
   });
+  await t.test('sign-in sessions are created once, read and deleted; mail keys stay off this path', async () => {
+    const key = 'security/session/' + 'a'.repeat(64);
+    const session = { actor: '0123456789abcdef', role: 'reader', name: 'Fictional Reader', created: 1, expires: 2 };
+    assert.equal((await store.setJSON(key, session, { onlyIfNew: true })).modified, true);
+    assert.equal((await store.setJSON(key, { ...session, role: 'admin' }, { onlyIfNew: true })).modified, false);
+    assert.deepEqual(await store.get(key), session);
+    await store.delete(key);
+    assert.equal(await store.get(key), null);
+    await assert.rejects(store.delete('msg/mail-000000000001'), TypeError);
+  });
   await t.test('the real handler can receive, list, read and delete using the adapter', async () => {
     const settings = { MAIL_PASSWORD: 'fictional-reader-password', MAIL_HOOK_SECRET: 'fictional-webhook-secret' };
     const handle = createInbox({ store: () => store, setting: (k) => settings[k] || '', audit: () => {} });

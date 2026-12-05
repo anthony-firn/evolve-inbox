@@ -1,6 +1,6 @@
 # Sign-in with an identity provider (OIDC)
 
-Status: design for 0.4. Off by default. With `MAIL_OIDC_ENABLED` unset, every route, header and response stays as it is in 0.3.
+Status: implemented in 0.4. Off by default. With `MAIL_OIDC_ENABLED` unset, every route, header and response stays as it is in 0.3.
 
 ## Why
 
@@ -13,7 +13,7 @@ This change adds OpenID Connect sign-in against any standards-compliant IdP (Okt
 Goals:
 
 - Authorization Code flow with PKCE (S256), discovered from the issuer's `/.well-known/openid-configuration`.
-- ID tokens verified against the issuer's JWKS, with `iss`, `aud`, `azp`, `exp`, `iat`, `nonce` and `state` checks and a fixed clock tolerance.
+- ID tokens verified against the issuer's JWKS, with `iss`, `aud`, `azp`, `exp`, `nbf`, `iat`, `nonce` and `state` checks and a fixed clock tolerance.
 - Server-side sessions in the existing store, held in an `HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-` cookie. Sessions are revocable, and sign-out deletes them.
 - Group or role claims mapped to `reader` and `admin` by configuration. Each API route checks the role it needs.
 - Audit events for sign-in, sign-out, denied sign-in and denied access, with a pseudonymous actor ID and no personal data.
@@ -105,11 +105,11 @@ sequenceDiagram
    - carry no duplicate parameters;
    - include an `iss` equal to the configured issuer if present, and include it at all if the IdP advertises `authorization_response_iss_parameter_supported`;
    - carry no `error` and no implicit or hybrid tokens.
-3. **Token exchange.** The code, the verifier and the same `redirect_uri` are posted to the discovered token endpoint, with a 10-second timeout. An ID token is required.
+3. **Token exchange.** The code, the verifier and the same `redirect_uri` are posted to the discovered token endpoint, with a 5-second timeout per request, inside the function's own time limit. An ID token is required.
 4. **ID token validation.**
    - **Algorithm and signature.** The algorithm must be asymmetric: RS, PS, ES or EdDSA. `none` and HMAC are refused, and RSA keys must be at least 2048 bits. The signature must verify against the issuer's JWKS.
    - **Issuer and audience.** `iss` must equal the discovered issuer exactly. `aud` must contain the client ID, and with several audiences `azp` must equal it.
-   - **Timing.** `exp` and `iat` must be present and valid within a 60-second clock tolerance.
+   - **Timing.** `exp` and `iat` must be present. `exp`, and `nbf` if present, must hold within a 60-second clock tolerance.
    - **Subject and nonce.** `sub` must be present, and `nonce` must equal the transaction nonce.
 5. **Role mapping.** The configured claim is read from the validated ID token. If the claim is `email`, the token must also say `email_verified: true`.
 6. **Session.** The inbox:
@@ -171,7 +171,7 @@ To find who an `actor` is, compute it from the IdP's subject for that user, for 
 | Cross-site request forgery against the API or sign-out | `SameSite=Strict` session cookie, plus `Origin` and `Sec-Fetch-Site` checks on cookie requests. Sign-out is `POST`-only. | `oidc.test.mjs`: cross-site delete and sign-out refused |
 | Login CSRF (attacker signs the victim into the attacker's account) | `state` bound to the browser's transaction cookie, plus PKCE and `nonce`. Missing or mismatched values stop sign-in. | state mismatch, missing transaction |
 | Authorization code injection or replay | PKCE S256. The verifier never leaves the server and the browser's cookie, and the IdP refuses a reused code. The transaction cookie is cleared at callback. | code replay, wrong verifier |
-| ID token replay or substitution | ID tokens are accepted only from the token endpoint, never from the browser. `nonce` ties the token to this transaction. The signature, `aud`/`azp` and `exp`/`iat` are checked with 60 s tolerance. | nonce mismatch, wrong audience, expired, outside tolerance, bad signature |
+| ID token replay or substitution | ID tokens are accepted only from the token endpoint, never from the browser. `nonce` ties the token to this transaction. The signature and `aud`/`azp` are checked, and `exp`/`nbf` with 60 s tolerance. | nonce mismatch, wrong audience, expired, not yet valid, bad signature |
 | Algorithm confusion | Asymmetric allowlist on both the claims check and the signature check. `none` and `HS*` are refused, and RSA keys must be at least 2048 bits. | `alg: none`, `HS256` refused |
 | Open redirect | No return-to parameter. After sign-in the browser always goes to `/mail/`, and errors go to fixed query values. `redirect_uri` comes from `MAIL_SITE_URL`, not from `Host` or `X-Forwarded-*`. | callback ignores supplied targets |
 | Mix-up attacks | One configured issuer. The discovered `issuer` must match it. The `iss` response parameter (RFC 9207) must match when present, and must be present when the IdP advertises support. ID token `iss` must match exactly. | wrong `iss` parameter |
