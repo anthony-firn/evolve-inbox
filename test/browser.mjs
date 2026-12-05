@@ -111,6 +111,21 @@ try {
   await live.getByText('Storage is available and an independent webhook secret is configured.', { exact: false }).waitFor();
   await live.setViewportSize({ width: 1280, height: 800 });
 
+  // An attachment opened from its blob: URL would render in the inbox origin with the sender's content type,
+  // so HTML or SVG could run script there. Attachments are always octet-stream, which is downloaded, not rendered.
+  await live.evaluate(() => { const create = URL.createObjectURL; window.blobTypes = []; URL.createObjectURL = (blob) => { window.blobTypes.push(blob.type); return create(blob); }; });
+  await live.getByRole('button', { name: /Notes from our project review/ }).click();
+  await live.getByRole('link', { name: /project-notes.txt/ }).waitFor();
+  assert.deepEqual(await live.evaluate(() => window.blobTypes), ['application/octet-stream']);
+  const hostile = await live.evaluate(() => URL.createObjectURL(new Blob(['<script>document.title = "executed"</script>'], { type: 'application/octet-stream' })));
+  const opened = await context.newPage();
+  await opened.goto(hostile).catch(() => { /* Chromium starts a download instead of rendering it. */ });
+  assert.notEqual(await opened.title(), 'executed', 'an attachment opened in a tab cannot run script in the inbox origin');
+  await opened.close();
+  // The reader's policy allows only its own script, so injected inline scripts do not run.
+  assert.equal(await live.evaluate(() => { const s = document.createElement('script'); s.textContent = 'window.injected = true'; document.body.append(s); return window.injected; }), undefined);
+  await live.getByRole('button', { name: '← Inbox', exact: true }).click();
+
   // Force the first message response to arrive after the second selection.
   let resolveDelayed;
   const delayed = new Promise((resolve) => { resolveDelayed = resolve; });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { createInbox, renderPage } from '../src/inbox.mjs';
 
@@ -90,6 +91,13 @@ test('the live reader sends restrictive headers and never embeds credentials or 
   assert.ok(!text.includes('test-hook-secret'));
   assert.match(text, /const demoMessages = null/);
   assert.match(text, /sandbox: ''/);
+  // Only the reader's own script is allowed; inherited documents cannot run inline scripts.
+  const script = /<script>([\s\S]*?)<\/script>/.exec(text)[1];
+  const policy = page.headers.get('Content-Security-Policy');
+  assert.ok(policy.includes(`script-src 'sha256-${createHash('sha256').update(script).digest('base64')}';`));
+  assert.doesNotMatch(policy, /script-src[^;]*unsafe-inline/);
+  // Attachments are always downloaded, never rendered with the sender's content type.
+  assert.match(text, /new Blob\(\[bytes\], \{ type: 'application\/octet-stream' \}\)/);
 });
 
 test('demo data cannot break out of its script and live labels cannot inject HTML', () => {
