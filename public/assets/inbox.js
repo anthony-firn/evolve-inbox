@@ -2,7 +2,9 @@ const app = document.getElementById('app');
 const demoMessages = [{"id":"demo-welcome-001","receivedAt":1792926000000,"from":"Alex \u003calex@example.org>","to":"hello@example.com","recipients":["hello@example.com"],"subject":"Your new inbox is ready","preview":"One place for mail sent to your own domain.","text":"Hi Morgan,\n\nYour new inbox is ready. Mail sent to your domain arrives here through an inbound webhook.\n\nOpen a message, check the sender authentication results, download an attachment, or switch to plain text.\n\nThese are fictional messages in a read-only demonstration.\n\nAlex","html":"\u003cdiv style=\"font-family:system-ui;color:#29231e;padding:24px\">\u003cp style=\"color:#d9480f;font-size:13px\">EVOLVE INBOX\u003c/p>\u003ch1>Your new inbox is ready.\u003c/h1>\u003cp>Hi Morgan,\u003c/p>\u003cp>One place for mail sent to your own domain, with a reader that stays out of the way.\u003c/p>\u003cul>\u003cli>Read formatted mail or plain text.\u003c/li>\u003cli>Download attachments.\u003c/li>\u003cli>Inspect the sender’s reported SPF, DKIM and DMARC results.\u003c/li>\u003c/ul>\u003cp>These messages are fictional. The demo cannot read or change the EvolveTech mailbox.\u003c/p>\u003cp>Alex\u003c/p>\u003c/div>","auth":{"spf":"pass","dkim":"pass","dmarc":"pass"},"attachments":[]},{"id":"demo-notes-0002","receivedAt":1792918800000,"from":"Sam \u003csam@example.net>","to":"projects@example.com","recipients":["projects@example.com"],"subject":"Notes from our project review","preview":"The deployment notes are attached as a text file.","text":"Hi Morgan,\n\nThe deployment notes are attached as a text file.\n\nEverything in this demo uses reserved example domains. No real email or passwords are included.\n\nSam","html":"","auth":{"spf":"pass","dkim":"pass","dmarc":"pass"},"attachments":[{"filename":"project-notes.txt","contentType":"text/plain","size":74,"data":"RGVtbyBwcm9qZWN0IG5vdGVzCgpDb25maWd1cmUgeW91ciBkb21haW4sIHdlYmhvb2sgYW5kIHByaXZhdGUgaW5ib3ggcGFzc3dvcmQuCg=="}]},{"id":"demo-checks-003","receivedAt":1792911600000,"from":"Sender \u003csender@example.org>","to":"hello@example.com","recipients":["hello@example.com"],"subject":"A message with a failed sender check","preview":"Authentication badges show what the forwarding provider reported.","text":"This fictional message demonstrates a failed sender check. The badges report the forwarding provider’s authentication results; the inbox does not compute these results itself.","html":"","auth":{"spf":"fail","dkim":"none","dmarc":"fail"},"attachments":[]}];
 const mailboxLabel = "Evolve Inbox";
 const mailDomain = "";
+const signIn = {"oidc":false,"password":true};
 let password = demoMessages ? '' : sessionStorage.getItem('mail-password') || '';
+let who = null;
 let messages = [];
 let current = null;
 let query = '';
@@ -41,10 +43,11 @@ async function api(path, init = {}) {
   }
   const requestPassword = password;
   let res;
-  try { res = await fetch('/mail/api/' + path, { ...init, headers: { Authorization: 'Bearer ' + requestPassword }, signal: AbortSignal.timeout(15000) }); }
+  // Signed in through the identity provider, the HttpOnly session cookie authenticates instead of a password.
+  try { res = await fetch('/mail/api/' + path, { ...init, headers: requestPassword ? { Authorization: 'Bearer ' + requestPassword } : {}, signal: AbortSignal.timeout(15000) }); }
   catch { throw new Error('Couldn’t reach the inbox. Check your connection and try again.'); }
   if (password !== requestPassword) throw new Error('superseded');
-  if (res.status === 401) { sessionStorage.removeItem('mail-password'); password = ''; login('That password didn’t work.'); throw new Error('unauthorized'); }
+  if (res.status === 401) { sessionStorage.removeItem('mail-password'); password = ''; login(requestPassword ? 'That password didn’t work.' : 'Your session has ended. Sign in again.'); throw new Error('unauthorized'); }
   let data;
   try { data = await res.json(); } catch { throw new Error('The server returned an unexpected response. Please retry.'); }
   if (!res.ok) throw new Error(data.error || 'The request failed. Please retry.');
@@ -59,14 +62,26 @@ function login(problem) {
   query = '';
   attachmentsOnly = false;
   notice = '';
+  who = null;
   releaseAttachments();
   document.body.classList.remove('reading');
   const input = el('input', { type: 'password', placeholder: 'Password', ariaLabel: 'Inbox password', autocomplete: 'current-password', required: true });
-  const form = el('form', { className: 'login' }, el('h1', { textContent: mailboxLabel + ' inbox' }), input, el('button', { className: 'primary', type: 'submit', textContent: 'Open inbox' }), el('p', { id: 'mail-notice', className: 'muted notice', role: 'status', ariaLive: 'polite' }));
+  const form = el('form', { className: 'login' }, el('h1', { textContent: mailboxLabel + ' inbox' }),
+    ...(signIn.oidc ? [el('button', { className: 'primary', type: 'button', textContent: 'Sign in with your organization', onclick: () => location.assign('/mail/auth/login') })] : []),
+    ...(signIn.password ? [input, el('button', { className: signIn.oidc ? '' : 'primary', type: 'submit', textContent: 'Open inbox' })]
+      : signIn.oidc ? [] : [el('p', { className: 'muted', textContent: 'Sign-in is turned off for this inbox.' })]),
+    el('p', { id: 'mail-notice', className: 'muted notice', role: 'status', ariaLive: 'polite' }));
   if (problem) form.append(el('p', { className: 'muted', textContent: problem }));
   form.onsubmit = (e) => { e.preventDefault(); password = input.value; sessionStorage.setItem('mail-password', password); load(); };
   app.replaceChildren(form);
-  input.focus();
+  (signIn.password ? input : form.querySelector('button'))?.focus();
+}
+
+async function signOut() {
+  let res = null;
+  try { res = await fetch('/mail/auth/logout', { method: 'POST', signal: AbortSignal.timeout(15000) }); } catch {}
+  if (!res || !res.ok) return announce('Couldn’t sign out. Check your connection and try again.');
+  login('You’re signed out of the inbox. Your organization account may still be signed in.');
 }
 
 function authBadges(auth) {
@@ -110,7 +125,7 @@ async function open(id) {
   reader.replaceChildren(
     el('div', { className: 'row' },
       el('button', { textContent: '← Inbox', onclick: back }),
-      el('button', { textContent: 'Delete', disabled: !!demoMessages, title: demoMessages ? 'Read-only demonstration' : '', onclick: async (event) => {
+      who && who.role !== 'admin' ? '' : el('button', { textContent: 'Delete', disabled: !!demoMessages, title: demoMessages ? 'Read-only demonstration' : '', onclick: async (event) => {
         if (!confirm('Delete this message?')) return;
         const button = event.currentTarget;
         button.disabled = true;
@@ -166,18 +181,20 @@ function render() {
   const reader = document.querySelector('.reader') || el('div', { className: 'reader' });
   if (!current) reader.replaceChildren(el('p', { className: 'muted', textContent: 'Select a message to read it.' }));
   const header = el('header', {}, el('h1', { textContent: (demoMessages ? 'Evolve Inbox · Demo' : mailboxLabel + ' inbox') + ' (' + messages.length + ')' }),
-    el('div', { className: 'row' }, el('button', { textContent: 'Refresh', onclick: load }),
-      ...(!demoMessages ? [el('button', { textContent: 'Setup status', onclick: async () => {
+    el('div', { className: 'row' }, ...(who ? [el('span', { className: 'muted', textContent: (who.name || 'Signed in') + ' · ' + who.role })] : []),
+      el('button', { textContent: 'Refresh', onclick: load }),
+      ...(!demoMessages && (!who || who.role === 'admin') ? [el('button', { textContent: 'Setup status', onclick: async () => {
         try { const status = await api('status'); announce(status.ready ? 'Storage is available and an independent webhook secret is configured. ' + status.messageCount + ' messages listed. Send a real message to confirm delivery.' : 'Set MAIL_HOOK_SECRET to a different secret from MAIL_PASSWORD in Netlify, then redeploy.'); }
         catch (error) { report(error); }
       } })] : []),
-      el('button', { textContent: demoMessages ? 'Read-only demo' : 'Lock', disabled: !!demoMessages, onclick: () => { sessionStorage.removeItem('mail-password'); password = ''; login(); } })));
+      who ? el('button', { textContent: 'Sign out', onclick: signOut })
+        : el('button', { textContent: demoMessages ? 'Read-only demo' : 'Lock', disabled: !!demoMessages, onclick: () => { sessionStorage.removeItem('mail-password'); password = ''; login(); } })));
   app.replaceChildren(header, ...(demoMessages ? [el('p', { className: 'demo-notice', textContent: 'Fictional messages for this public demo. No connection to the EvolveTech mailbox.' })] : []), el('p', { id: 'mail-notice', className: 'notice muted', role: 'status', ariaLive: 'polite', textContent: notice }), el('div', { className: 'layout' }, list, reader));
   renderList();
 }
 
 async function load() {
-  if (!password && !demoMessages) return login();
+  if (!password && !who && !demoMessages) return login();
   const version = ++loadVersion;
   try {
     const next = await api('messages');
@@ -190,5 +207,18 @@ async function load() {
   } catch (error) { if (version === loadVersion) report(error); }
 }
 
-load();
-setInterval(() => { if (password && !current) load(); }, 30000);
+async function start() {
+  const outcome = new URLSearchParams(location.search).get('signin');
+  if (outcome) history.replaceState(null, '', location.pathname);
+  if (signIn.oidc && !password && !demoMessages) {
+    try {
+      const res = await fetch('/mail/api/session', { signal: AbortSignal.timeout(15000) });
+      if (res.ok) who = await res.json();
+    } catch {}
+  }
+  if (!who && outcome === 'denied') return login('Your account isn’t in a group that can open this inbox. Ask an inbox administrator for access.');
+  if (!who && outcome === 'failed') return login('Sign-in didn’t complete. Please try again.');
+  load();
+}
+start();
+setInterval(() => { if ((password || who) && !current) load(); }, 30000);

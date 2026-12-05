@@ -47,10 +47,21 @@ export async function reserveAuthentication(store, context, secret, now = Date.n
   return { retryAfter: Math.max(1, Math.ceil((retryAt - now) / 1000)) };
 }
 
+export const noStore = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+export const json = (body, status = 200) => Response.json(body, { status, headers: noStore });
+
 // Keep the schema closed: never accept request URLs, exception messages or mail data.
-const events = new Set(['auth_rejected', 'auth_throttled', 'previous_credential_used', 'delivery_accepted', 'message_deleted', 'storage_unavailable']);
-export function auditEvent(sink, event, surface, now = Date.now()) {
+const events = new Set(['auth_rejected', 'auth_throttled', 'previous_credential_used', 'delivery_accepted', 'message_deleted', 'storage_unavailable',
+  'signin_succeeded', 'signin_denied', 'signout', 'access_denied']);
+const reasons = new Set(['not_configured', 'no_transaction', 'idp_error', 'callback_invalid', 'token_rejected', 'id_token_invalid',
+  'idp_unavailable', 'email_unverified', 'no_role', 'role', 'origin', 'session']);
+/** Identity events may add a pseudonymous actor (16 hex), a role and a reason code. Anything else is dropped. */
+export function auditEvent(sink, event, surface, now = Date.now(), { actor, role, reason } = {}) {
   if (!events.has(event) || !['reader', 'inbound'].includes(surface)) return;
-  try { sink({ schema: 'evolve-inbox.audit.v1', at: new Date(now).toISOString(), event, surface }); }
+  const entry = { schema: 'evolve-inbox.audit.v1', at: new Date(now).toISOString(), event, surface };
+  if (typeof actor === 'string' && /^[0-9a-f]{16}$/.test(actor)) entry.actor = actor;
+  if (role === 'reader' || role === 'admin') entry.role = role;
+  if (reasons.has(reason)) entry.reason = reason;
+  try { sink(entry); }
   catch { /* Telemetry must not change delivery or authentication outcomes. */ }
 }

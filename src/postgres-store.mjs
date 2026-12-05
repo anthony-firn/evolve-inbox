@@ -71,7 +71,8 @@ export function createPostgresStore(pool) {
       return row ? { data: row.value, etag: String(row.revision) } : null;
     },
     async setJSON(key, value, conditions = {}) {
-      if (!key.startsWith('security/auth/')) throw new TypeError('Use receiveMessage for mail');
+      // Authentication reservations and sign-in sessions; mail goes through receiveMessage.
+      if (!key.startsWith('security/')) throw new TypeError('Use receiveMessage for mail');
       if (conditions.onlyIfNew && conditions.onlyIfMatch) throw new TypeError('Conflicting write conditions');
       let result;
       if (conditions.onlyIfMatch) {
@@ -84,6 +85,13 @@ export function createPostgresStore(pool) {
           ON CONFLICT (key) ${conflict} RETURNING revision`, [key, JSON.stringify(value)]);
       }
       return result.rowCount ? { modified: true, etag: String(result.rows[0].revision) } : { modified: false };
+    },
+    async deleteExpiredSessions(now) {
+      await pool.query(`DELETE FROM evolve_inbox_state WHERE key LIKE 'security/session/%' AND NOT (value->>'expires')::numeric > $1`, [now]);
+    },
+    async delete(key) {
+      if (!key.startsWith('security/')) throw new TypeError('Use deleteMessage for mail');
+      await pool.query('DELETE FROM evolve_inbox_state WHERE key=$1', [key]);
     },
     async exportMessages() {
       // Unlike the reader's 2,000-row list, a backup includes every retained message.

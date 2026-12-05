@@ -43,6 +43,7 @@ This is the inbox built for EvolveTech, extracted into a deployable Apache 2.0 p
 - Generates private setup files and checks DNS, API authentication and deployed storage.
 - Preserves concurrent inbox updates and deduplicates retries that have a matching Message-ID, content and recipients.
 - Keeps the inbox password in the browser tab's session storage, with a Lock button to clear it.
+- Optionally signs people in through your identity provider (OpenID Connect), with reader and admin roles from their groups. Off by default.
 
 ## Try it locally
 
@@ -89,18 +90,46 @@ The reader and message API use `MAIL_PASSWORD`. Webhook delivery uses the indepe
 
 Index updates use conditional writes with bounded retries, and storage failures return HTTP 503 so the forwarding provider can retry. Retries with the same Message-ID, content and recipients reuse the original message and receipt time. Messages without a Message-ID cannot be reliably deduplicated. Existing storage remains readable without migration; writes to multiple objects are not a transaction.
 
-This is a small, single-owner inbox. It has one shared password, no second factor, no account system, no outbound mail and no automated retention. Shared authentication reservations limit repeated reader guesses; bucket collisions and NAT can temporarily affect legitimate users. Search covers the loaded metadata, not full message bodies. Messages are not end-to-end encrypted: the forwarding provider and the hosting account can access them. Attachments are downloadable files, not malware-scanned by this app. It is not a replacement for a full mail platform.
+This is a small inbox. By default it has one shared password, no second factor and no account system. [Identity provider sign-in](#sign-in-with-your-identity-provider-optional) adds per-person accounts, MFA from your provider and roles. It has no outbound mail and no automated retention. Shared authentication reservations limit repeated reader guesses; bucket collisions and NAT can temporarily affect legitimate users. Search covers the loaded metadata, not full message bodies. Messages are not end-to-end encrypted: the forwarding provider and the hosting account can access them. Attachments are downloadable files, not malware-scanned by this app. It is not a replacement for a full mail platform.
+
+## Sign in with your identity provider (optional)
+
+Teams can sign in through Okta, Microsoft Entra ID, Google, Keycloak or any other OpenID Connect provider instead of sharing the password. Sign-in uses the authorization code flow with PKCE, and ID tokens are verified against the provider's published keys. Sessions live on the server and the browser holds only an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Each person gets the `reader` or `admin` role from a group claim. Sign-ins, sign-outs and refusals become audit events with a pseudonymous ID.
+
+Nothing changes until you set `MAIL_OIDC_ENABLED=true`. Register a web application at your provider with the redirect URI `https://YOUR-SITE/mail/auth/callback`, then set these private settings and redeploy:
+
+| Setting | Example or default |
+| --- | --- |
+| `MAIL_OIDC_ENABLED` | `true` |
+| `MAIL_SITE_URL` | `https://your-inbox.netlify.app` (the inbox's own origin) |
+| `MAIL_OIDC_ISSUER` | `https://your-org.okta.com/oauth2/default` |
+| `MAIL_OIDC_CLIENT_ID` | from your provider |
+| `MAIL_OIDC_CLIENT_SECRET` | optional; without it the inbox is a public client protected by PKCE |
+| `MAIL_OIDC_ROLES` | `{"admin":["inbox-admins"],"reader":["inbox-readers"]}` |
+| `MAIL_OIDC_ROLE_CLAIM` | default `groups`; also `roles`, `email` or `sub` only |
+| `MAIL_OIDC_SCOPES` | default `openid email profile`; add `groups` if your provider needs it |
+| `MAIL_OIDC_SESSION_HOURS` | default `8` (1 to 24) |
+| `MAIL_OIDC_SESSION_EPOCH` | optional; change it to end every session at once |
+| `MAIL_PASSWORD_LOGIN` | default `on`; set `off` once provider sign-in works (only `on` keeps the password) |
+
+Readers can list and read mail. Admins can also delete messages and see setup status. While password sign-in is on, the shared password acts as an admin. The CLI and the doctor's authenticated check need the password, so they stop working when it is off. Serve the inbox from an origin that hosts nothing else.
+
+Try it without any provider account: `npm run dev:oidc` starts the inbox with fictional mail and a mock provider on localhost. See the [design, threat model and provider notes](docs/auth-oidc.md).
 
 ## API
 
-| Endpoint | Authentication | Purpose |
-| --- | --- | --- |
-| `GET /mail` | Unlock in the reader | Inbox interface |
-| `GET /mail/api/messages` | `Authorization: Bearer MAIL_PASSWORD` | Message metadata |
-| `GET /mail/api/status` | Same | Storage access, inbound configuration and latest receipt |
-| `GET /mail/api/messages/<id>` | Same | Message body and attachments |
-| `DELETE /mail/api/messages/<id>` | Same | Delete one message |
-| `POST /mail/hook/<secret>` | Webhook secret | Receive a parsed Forward Email message |
+| Endpoint | Authentication | Role | Purpose |
+| --- | --- | --- | --- |
+| `GET /mail` | None (no mail in the page) | | Inbox interface |
+| `GET /mail/api/messages` | `Authorization: Bearer MAIL_PASSWORD`, or a provider session cookie | reader | Message metadata |
+| `GET /mail/api/messages/<id>` | Same | reader | Message body and attachments |
+| `GET /mail/api/session` | Same | reader | Who is signed in, their role and audit ID |
+| `GET /mail/api/status` | Same | admin | Storage access, inbound configuration and latest receipt |
+| `DELETE /mail/api/messages/<id>` | Same | admin | Delete one message |
+| `GET /mail/auth/login`, `GET /mail/auth/callback`, `POST /mail/auth/logout` | Provider sign-in, only when enabled | | Start sign-in, finish it, sign out |
+| `POST /mail/hook/<secret>` | Webhook secret | | Receive a parsed Forward Email message |
+
+The shared password holds the admin role. A missing role returns 403.
 
 ## Source
 
