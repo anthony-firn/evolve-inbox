@@ -106,7 +106,7 @@ sequenceDiagram
    - carry no duplicate parameters;
    - include an `iss` equal to the configured issuer if present, and include it at all if the IdP advertises `authorization_response_iss_parameter_supported`;
    - carry no `error` and no implicit or hybrid tokens.
-3. **Token exchange.** The code, the verifier and the same `redirect_uri` are posted to the discovered token endpoint, with a 5-second timeout per request, inside the function's own time limit. An ID token is required.
+3. **Token exchange.** The code, the verifier and the same `redirect_uri` are posted to the discovered token endpoint, under the callback's single 8-second deadline (shared with discovery and the key-set fetch) and the 256 KB response cap, inside the function's own time limit. An ID token is required.
 4. **ID token validation.**
    - **Algorithm and signature.** The algorithm must be asymmetric: RS, PS, ES or EdDSA. `none` and HMAC are refused, and RSA keys must be at least 2048 bits. The signature must verify against the issuer's JWKS.
    - **Issuer and audience.** `iss` must equal the discovered issuer exactly. `aud` must contain the client ID, and with several audiences `azp` must equal it.
