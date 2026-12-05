@@ -1,12 +1,35 @@
 # Evolve Inbox
 
-A small web inbox for mail sent to your own domain. Forward Email receives SMTP mail and posts parsed messages to a secret webhook. A Netlify Function stores them in Netlify Blobs and serves a password-protected reader at `/mail`.
+Receive email at your own domain without running a mail server. Forward Email turns each message into a webhook; one Netlify Function stores it and serves a password-protected reader at `/mail`, with SPF, DKIM and DMARC results, sandboxed HTML and attachments.
 
-This is the inbox built for EvolveTech, extracted into a deployable Apache 2.0 project. It receives email; sending, SMTP submission, IMAP and POP3 are not implemented.
+[Try the read-only demo](https://www.evolvetech.dev/play/evolve-inbox/) · [Deploy your own](#deploy-your-own-inbox) · [Security case study](docs/security.md) · [Project page](https://www.evolvetech.dev/projects/evolve-inbox/)
 
-[Try the public demo](https://www.evolvetech.dev/play/evolve-inbox/) · [Project page](https://www.evolvetech.dev/projects/evolve-inbox/)
+[![Test inbox](https://github.com/anthony-firn/evolve-inbox/actions/workflows/ci.yml/badge.svg)](https://github.com/anthony-firn/evolve-inbox/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/anthony-firn/evolve-inbox)](https://github.com/anthony-firn/evolve-inbox/releases)
 
-The demo uses three fictional messages and reserved example domains. It is read only and makes no mailbox API requests. The live EvolveTech mailbox requires its own password.
+<img src="docs/demo.jpg" width="760" alt="The inbox reader with three fictional messages, SPF, DKIM and DMARC results, and an attachment">
+
+```sh
+git clone https://github.com/anthony-firn/evolve-inbox.git && cd evolve-inbox
+npm ci && npm run preview        # demo reader at http://localhost:4194/ (Node 22+)
+node tools/inbox.mjs --demo list # the JSON CLI on fictional mail, no server
+```
+
+```text
+Forward Email --POST /mail/hook/<secret>--> Netlify Function --> Netlify Blobs
+                                                   |
+                          reader at /mail, REST API, typed client, CLI
+
+Self-hosted variant: the same handler on a Node.js server, with PostgreSQL storage.
+```
+
+- **Webhook secret check.** The hook URL carries `MAIL_HOOK_SECRET`, compared in constant time and kept separate from the reader password. Staged rotation accepts the previous value for a short, explicit window.
+- **Idempotent storage.** A retried delivery with the same Message-ID, content and recipients is stored once. Index updates use conditional writes with bounded retries, and a storage failure returns 503 with `Retry-After` so the provider retries.
+- **Typed client.** A dependency-free Fetch client with TypeScript declarations, cancellation and typed errors, plus a CLI with JSON output. See [programmatic access](docs/client.md).
+- **Optional PostgreSQL.** A self-hosted Node.js server stores each message in one atomic row, with primary-key duplicate protection. See [docs/postgres.md](docs/postgres.md).
+
+Receive-only: sending, SMTP submission, IMAP and POP3 are not implemented. One owner, one shared password.
+
+This is the inbox built for EvolveTech, extracted into a deployable Apache 2.0 project. The demo uses three fictional messages and reserved example domains. It is read only and makes no mailbox API requests. The live EvolveTech mailbox requires its own password.
 
 [![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/anthony-firn/evolve-inbox)
 
@@ -91,10 +114,6 @@ Reader authentication uses bounded reservations in shared storage, including acr
 
 The Fetch client has TypeScript declarations, cancellation, typed errors and no automatic retries. Setup, doctor and staged rotation support JSON output. See the [client quickstart](docs/client.md) and [security case study](docs/security.md) for architecture, failure behavior, test evidence and operational limits. Run `npm test`, `npm run typecheck` and `npm run test:e2e` to check a release.
 
-## License
-
-Apache License 2.0. Copyright 2026 Anthony Firn.
-
 ## Developer quickstart
 
 [Install the client and try the read-only CLI](https://www.evolvetech.dev/developers/inbox/) with fictional mail and no account. `node tools/inbox.mjs --demo list` works from a checkout without contacting a server. `npm run sdk:pack` builds a dependency-free, npm-compatible tarball from an explicit source allowlist. See [the package guide](docs/sdk-readme.md) for TypeScript imports, cancellation, typed errors and live deployment settings.
@@ -102,3 +121,7 @@ Apache License 2.0. Copyright 2026 Anthony Firn.
 ## Optional PostgreSQL server
 
 For a self-hosted Node.js inbox, an optional PostgreSQL adapter stores each message and its listing fields in one atomic row, with primary-key duplicate protection, versioned authentication reservations and transactional import. The existing Netlify Blobs deployment is unchanged. See [setup, schema, backup/restore, tests and limits](docs/postgres.md). This backend is locally tested against PostgreSQL 17; it is not the live EvolveTech mailbox.
+
+## License
+
+Apache License 2.0. Copyright 2026 Anthony Firn.
