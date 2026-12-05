@@ -101,7 +101,9 @@ async function open(id) {
   const atts = el('div', { className: 'row' });
   for (const a of m.attachments || []) {
     const bytes = Uint8Array.from(atob(a.data || ''), (c) => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], { type: a.contentType }));
+    // Never use the sender's content type: a blob: URL opened in a tab renders in this origin, so text/html or SVG
+    // from an email could run script here. Octet-stream is always downloaded; the filename keeps its extension.
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     attachmentUrls.push(url);
     atts.append(el('a', { href: url, download: a.filename, textContent: '📎 ' + a.filename + ' (' + size(a.size || bytes.length) + ')' }));
   }

@@ -1,6 +1,7 @@
 import { same, credential, reserveAuthentication, auditEvent } from './security.mjs';
 // Evolve Inbox: receive Forward Email webhooks, store messages in Netlify Blobs, and read them at /mail.
 // Server-only settings: MAIL_HOOK_SECRET and MAIL_PASSWORD. No credentials or real messages belong in this source.
+import { createHash } from 'node:crypto';
 import { getStore } from '@netlify/blobs';
 import { InvalidMail, readIncoming } from './incoming.mjs';
 import { metadata, updateIndex, writeJSON } from './mail-store.mjs';
@@ -56,13 +57,17 @@ export function createInbox({
     }
 
     if (pathname === '/mail' || pathname === '/mail/') {
-      return new Response(renderPage({ label: setting('MAIL_LABEL') || label, domain: setting('MAIL_DOMAIN') }), {
+      const page = renderPage({ label: setting('MAIL_LABEL') || label, domain: setting('MAIL_DOMAIN') });
+      // Only the reader's own script may run, here and in the message frame that inherits this policy.
+      // Injected inline scripts are refused even if an HTML injection bug appears later.
+      const script = createHash('sha256').update(/<script>([\s\S]*?)<\/script>/.exec(page)[1]).digest('base64');
+      return new Response(page, {
         headers: {
           ...noStore,
           'Content-Type': 'text/html; charset=utf-8',
           // Messages are untrusted: they're shown as text, or as HTML in a sandboxed frame that inherits this policy,
           // so remote images, trackers and scripts in an email never load.
-          'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${script}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
           'Referrer-Policy': 'no-referrer',
         },
       });
@@ -271,7 +276,9 @@ async function open(id) {
   const atts = el('div', { className: 'row' });
   for (const a of m.attachments || []) {
     const bytes = Uint8Array.from(atob(a.data || ''), (c) => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], { type: a.contentType }));
+    // Never use the sender's content type: a blob: URL opened in a tab renders in this origin, so text/html or SVG
+    // from an email could run script here. Octet-stream is always downloaded; the filename keeps its extension.
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     attachmentUrls.push(url);
     atts.append(el('a', { href: url, download: a.filename, textContent: '📎 ' + a.filename + ' (' + size(a.size || bytes.length) + ')' }));
   }

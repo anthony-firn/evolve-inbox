@@ -19,7 +19,7 @@ flowchart LR
 - Forward Email authenticates to the inbound endpoint with `MAIL_HOOK_SECRET`. SPF, DKIM and DMARC badges display the provider's reported results; they are not independently verified here.
 - The owner authenticates to the reader API with a separate `MAIL_PASSWORD`. Keep both random and private. Passwords are stored in server environment settings and in the owner's tab session storage, not in the static demo.
 - Only Netlify's handler `context.ip` selects the authentication bucket. User-supplied forwarding headers are ignored. Another adapter must supply a trusted context; requests without it share the fallback bucket.
-- Message bodies, subjects and attachments are untrusted. HTML opens in a sandbox with remote images and scripts blocked. Attachments are not scanned for malware.
+- Message bodies, subjects and attachments are untrusted. HTML opens in a sandbox with remote images and scripts blocked. The reader's policy allows only its own script (by hash). Attachments are always handed to the browser as `application/octet-stream`, so they download rather than render in the inbox origin, even if opened in a new tab. Attachments are not scanned for malware.
 - Hosting and forwarding accounts can access mail. Messages are not end-to-end encrypted. A compromised account or reader password can expose and delete mail. There is no MFA, account separation, or recovery service.
 
 ## Shared authentication reservations
