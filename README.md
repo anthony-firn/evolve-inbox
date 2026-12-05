@@ -106,7 +106,7 @@ Nothing changes until you set `MAIL_OIDC_ENABLED=true`. Register a web applicati
 | `MAIL_OIDC_CLIENT_ID` | from your provider |
 | `MAIL_OIDC_CLIENT_SECRET` | optional; without it the inbox is a public client protected by PKCE |
 | `MAIL_OIDC_ROLES` | `{"admin":["inbox-admins"],"reader":["inbox-readers"]}` |
-| `MAIL_OIDC_ROLE_CLAIM` | default `groups` |
+| `MAIL_OIDC_ROLE_CLAIM` | default `groups`; also `roles`, `email` or `sub` only |
 | `MAIL_OIDC_SCOPES` | default `openid email profile`; add `groups` if your provider needs it |
 | `MAIL_OIDC_SESSION_HOURS` | default `8` (1 to 24) |
 | `MAIL_OIDC_SESSION_EPOCH` | optional; change it to end every session at once |

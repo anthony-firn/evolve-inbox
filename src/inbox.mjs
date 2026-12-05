@@ -9,6 +9,7 @@ import { metadata, updateIndex, writeJSON } from './mail-store.mjs';
 import { createOidc } from './oidc.mjs';
 
 // Least privilege per API route. The shared password and IdP admins hold 'admin', which includes 'reader'.
+const FIXED_ROUTES = { '/mail/api/messages': 'messages', '/mail/api/status': 'status', '/mail/api/session': 'session' };
 const permissions = { 'GET session': 'reader', 'GET messages': 'reader', 'GET message': 'reader', 'DELETE message': 'admin', 'GET status': 'admin' };
 
 /** An inbox for one owner, or for IdP-authenticated readers and admins. Storage, settings, telemetry and the IdP fetch are injectable for tests. */
@@ -108,7 +109,7 @@ export function createInbox({
         return json({ error: 'Authentication storage is unavailable. Please retry.' }, 503);
       }
       const one = /^\/mail\/api\/messages\/([a-z0-9-]{10,40})$/.exec(pathname);
-      const route = req.method + ' ' + (one ? 'message' : pathname.slice('/mail/api/'.length));
+      const route = req.method + ' ' + (one ? 'message' : FIXED_ROUTES[pathname] ?? '');
       if (!permissions[route]) return json({ error: 'not found' }, 404);
       if (permissions[route] === 'admin' && principal.role !== 'admin') {
         record('access_denied', 'reader', { actor: principal.actor, reason: 'role' });

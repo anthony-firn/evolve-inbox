@@ -52,9 +52,9 @@ All settings are server-side environment variables. None are committed to the re
 | `MAIL_OIDC_CLIENT_ID` | required | The client ID registered at the IdP. |
 | `MAIL_OIDC_CLIENT_SECRET` | unset | If set, the inbox authenticates to the token endpoint with `client_secret_basic`. If unset, it acts as a public client protected by PKCE. |
 | `MAIL_OIDC_SCOPES` | `openid email profile` | Scopes to request. `openid` is always included. Some IdPs need `groups` added. |
-| `MAIL_OIDC_ROLE_CLAIM` | `groups` | The top-level ID token claim holding group names, group IDs or roles. It may be a string or an array of strings. |
+| `MAIL_OIDC_ROLE_CLAIM` | `groups` | The top-level ID token claim holding group names, group IDs or roles. It may be a string or an array of strings. Only `groups`, `roles`, `email` (needs `email_verified: true`) and `sub` are accepted. Any other name, such as `name` or `preferred_username`, which users can often edit, makes the configuration invalid and sign-in stays off. |
 | `MAIL_OIDC_ROLES` | required | JSON mapping roles to claim values, such as `{"admin":["inbox-admins"],"reader":["inbox-readers"]}`. |
-| `MAIL_OIDC_SESSION_HOURS` | `8` | Absolute session lifetime, a whole number from 1 to 24. |
+| `MAIL_OIDC_SESSION_HOURS` | `8` | Absolute session lifetime, a whole number from 1 to 24. Lowering it also shortens sessions that are already signed in. |
 | `MAIL_OIDC_SESSION_EPOCH` | unset | Any label, such as a date. Changing it ends every IdP session, for example after an incident. |
 | `MAIL_PASSWORD_LOGIN` | `on` | `off` refuses the shared `MAIL_PASSWORD`, including for the CLI and doctor. Turn it off after confirming IdP sign-in works. Only `on` keeps the password (case and spaces ignored). Any other value turns it off, and the log names the setting. |
 
@@ -142,7 +142,9 @@ An authenticated API request costs one store read, the session lookup. Session I
 
 - The session cookie is `SameSite=Strict`, so cross-site requests don't carry it.
 - Cookie-authenticated API requests are refused (`403`, `access_denied`, reason `origin`) in two cases. Either the browser's `Sec-Fetch-Site` is present and not `same-origin`, or the method is not `GET`/`HEAD` and `Origin` doesn't exactly equal `MAIL_SITE_URL`.
-- Sign-out is a `POST` with the same origin check, so a link or image can't sign someone out.
+- Sign-out is a `POST` with the same origin check, so a link or image can't sign someone out. It also deletes the server record while the configuration is invalid. Starting sign-in (`GET /mail/auth/login`) ends the browser's current session only when the browser marks the request as the inbox's own (`Sec-Fetch-Site` absent, `same-origin` or `none`), so a link or image on another site can't do it either.
+- Calls to the provider share one 8-second deadline per sign-in step, and responses over 256 KB are refused (`idp_unavailable`).
+- When an ID token is refused, the log has one line such as `OIDC sign-in refused (id_token_invalid): OAUTH_JWT_CLAIM_COMPARISON_FAILED/aud`: the library's error code and, where it has one, the claim name. Never a claim value.
 - Requests that carry an `Authorization` header use the password path exactly as in 0.3. Cookies are ignored on that path, and the password path doesn't depend on ambient credentials.
 
 ## Audit events
