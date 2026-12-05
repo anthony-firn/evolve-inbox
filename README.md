@@ -23,7 +23,7 @@ Self-hosted variant: the same handler on a Node.js server, with PostgreSQL stora
 ```
 
 - **Webhook secret check.** The hook URL carries `MAIL_HOOK_SECRET`, compared in constant time and kept separate from the reader password. Staged rotation accepts the previous value for a short, explicit window.
-- **Idempotent storage.** A retried delivery with the same Message-ID, content and recipients is stored once. Index updates use conditional writes with bounded retries, and a storage failure returns 503 with `Retry-After` so the provider retries.
+- **Idempotent storage.** A retried delivery with the same Message-ID, content and recipients is stored once (mail without a Message-ID cannot be deduplicated). Index updates use conditional writes with bounded retries, and a storage failure returns 503 with `Retry-After` so the provider retries.
 - **Typed client.** A dependency-free Fetch client with TypeScript declarations, cancellation and typed errors, plus a CLI with JSON output. See [programmatic access](docs/client.md).
 - **Optional PostgreSQL.** A self-hosted Node.js server stores each message in one atomic row, with primary-key duplicate protection. See [docs/postgres.md](docs/postgres.md).
 
