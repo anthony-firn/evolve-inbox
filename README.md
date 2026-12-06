@@ -2,7 +2,7 @@
 
 Receive email at your own domain without running a mail server. Forward Email turns each message into a webhook; one Netlify Function stores it and serves a password-protected reader at `/mail`, with SPF, DKIM and DMARC results, sandboxed HTML and attachments.
 
-[Try the read-only demo](https://www.evolvetech.dev/play/evolve-inbox/) · [Deploy your own](#deploy-your-own-inbox) · [Security case study](docs/security.md) · [Project page](https://www.evolvetech.dev/projects/evolve-inbox/)
+[Try the read-only demo](https://www.evolvetech.dev/play/evolve-inbox/) · [Deploy your own](#deploy-your-own-inbox) · [Self-host with Docker](#self-host-with-docker-compose-and-postgresql) · [Security case study](docs/security.md) · [Project page](https://www.evolvetech.dev/projects/evolve-inbox/)
 
 [![Test inbox](https://github.com/anthony-firn/evolve-inbox/actions/workflows/ci.yml/badge.svg)](https://github.com/anthony-firn/evolve-inbox/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/anthony-firn/evolve-inbox)](https://github.com/anthony-firn/evolve-inbox/releases)
 
@@ -15,23 +15,48 @@ node tools/inbox.mjs --demo list # the JSON CLI on fictional mail, no server
 ```
 
 ```text
-Forward Email --POST /mail/hook/<secret>--> Netlify Function --> Netlify Blobs
-                                                   |
-                          reader at /mail, REST API, typed client, CLI
-
-Self-hosted variant: the same handler on a Node.js server, with PostgreSQL storage.
+                   POST /mail/hook/<secret>                    Netlify Blobs (default)
+Forward Email  -------------------------------->  handler  -->  or PostgreSQL (self-hosted)
+(retries until it gets a 200)                  src/inbox.mjs                |
+                                                                            v
+                                         reader at /mail, REST API, typed client, CLI
 ```
 
 - **Webhook secret check.** The hook URL carries `MAIL_HOOK_SECRET`, compared in constant time and kept separate from the reader password. Staged rotation accepts the previous value for a short, explicit window.
-- **Idempotent storage.** A retried delivery with the same Message-ID, content and recipients is stored once (mail without a Message-ID cannot be deduplicated). Index updates use conditional writes with bounded retries, and a storage failure returns 503 with `Retry-After` so the provider retries.
+- **Idempotent storage.** A retried delivery with the same Message-ID, content and recipients is stored once (mail without a Message-ID cannot be deduplicated). Index updates use conditional writes with bounded retries, and a storage failure returns 503 with `Retry-After` so the provider retries. See [each step and its test](#how-a-delivery-is-stored-once).
 - **Typed client.** A dependency-free Fetch client with TypeScript declarations, cancellation and typed errors, plus a CLI with JSON output. See [programmatic access](docs/client.md).
-- **Optional PostgreSQL.** A self-hosted Node.js server stores each message in one atomic row, with primary-key duplicate protection. See [docs/postgres.md](docs/postgres.md).
+- **Optional PostgreSQL.** A self-hosted Node.js server stores each message in one atomic row, with primary-key duplicate protection. [Docker Compose](#self-host-with-docker-compose-and-postgresql) runs it with PostgreSQL 17. See [docs/postgres.md](docs/postgres.md).
 
-Receive-only: sending, SMTP submission, IMAP and POP3 are not implemented. One owner, one shared password.
+Receive-only: sending, SMTP submission, IMAP and POP3 are not implemented. One owner and one shared password, unless you turn on [identity provider sign-in](#sign-in-with-your-identity-provider-optional).
 
 This is the inbox built for EvolveTech, extracted into a deployable Apache 2.0 project. The demo uses three fictional messages and reserved example domains. It is read only and makes no mailbox API requests. The live EvolveTech mailbox requires its own password.
 
 [![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/anthony-firn/evolve-inbox)
+
+## How a delivery is stored once
+
+Forward Email posts each parsed message to `/mail/hook/<secret>` and keeps retrying until it gets a 200. A retry must never create a second copy, and a 200 must never be sent for mail that was not saved. One handler does this for both storage backends:
+
+1. **Authenticate.** The path segment after `/mail/hook/` must match `MAIL_HOOK_SECRET`. Both values are hashed and compared with `timingSafeEqual`. During a [staged rotation](docs/security.md#rotate-credentials) the previous secret also works, until an explicit deadline no more than 24 hours ahead. Anything else gets a 404 before the body is read. ([src/security.mjs](src/security.mjs))
+2. **Validate.** Only `application/json` is accepted. The body is read as a stream and cut off at 5 MB, even without a `Content-Length`. Text fields, recipients and attachments are type-checked. Failures return 415, 413 or 400 and store nothing. ([src/incoming.mjs](src/incoming.mjs))
+3. **Derive the delivery ID.** It is a SHA-256 hash of the Message-ID, the sorted recipients and the content: date, addresses, subject, bodies and attachments. Receipt time and SPF, DKIM and DMARC results are left out, because they can change between retries. The same Message-ID sent to another recipient, or with another body, gets its own ID.
+4. **Write once.** With Netlify Blobs, `msg/<id>` is written only if it does not exist yet; if it does, the stored copy wins. The inbox index is then updated by compare-and-swap on its ETag, with up to 16 attempts and jittered backoff, and left alone if the ID is already listed. With PostgreSQL, one `INSERT … ON CONFLICT (id) DO NOTHING` writes the message and its listing fields as one row. ([src/mail-store.mjs](src/mail-store.mjs), [src/postgres-store.mjs](src/postgres-store.mjs))
+5. **Acknowledge.** The handler returns 200 only after storage confirms the write. Any storage error returns 503 with `Retry-After: 5`. The provider's retry then goes through step 4 again, which also finishes a Blobs write that stopped halfway.
+
+| Behavior | Test |
+| --- | --- |
+| A wrong secret, a GET, or no configured secret gets a 404, and nothing is stored | [`test/inbox.test.mjs`](test/inbox.test.mjs): "only the configured webhook accepts inbound mail", "a missing configuration never authorizes empty credentials or a webhook" |
+| A previous secret works only before its deadline, and never if it equals the other role's credential | [`test/security.test.mjs`](test/security.test.mjs): "previous credentials require an explicit bounded deadline…", "reader and inbound accept previous secrets only during rotation…" |
+| Eight simultaneous copies of one delivery leave one message with the first receipt time, even when a later retry reports a different SPF result | "simultaneous webhook retries are idempotent and retain the first receipt" |
+| The same Message-ID with different recipients or a different body stays separate | "reused Message-IDs with different recipients or content remain distinct" |
+| 24 deliveries racing a deletion lose no message and do not bring the deleted one back | "simultaneous deliveries and deletion preserve unrelated inbox entries" |
+| A failed index write returns 503 with `Retry-After` and no internal detail; the retry repairs it | "a retried delivery repairs an interrupted index write" |
+| An unconfirmed write or a failed read returns 503; an index without a version is never overwritten | "unconfirmed conditional writes and storage read failures return retryable errors", "an index without a storage version is never overwritten unconditionally" |
+| Malformed, non-JSON and oversized bodies are refused, and nothing is stored | "malformed and oversized webhook payloads are rejected without storing messages" |
+| On PostgreSQL 17, 40 concurrent inserts and 30 concurrent duplicate retries leave 41 rows, with the first receipt time kept. A connection killed before `COMMIT` leaves no partial import | [`test/postgres.integration.mjs`](test/postgres.integration.mjs), CI job `postgres` |
+| The Docker Compose server, over HTTP: a wrong secret gets a 404, and six copies of one delivery (five at once, one later) are stored once and then deleted | [`test/compose.smoke.mjs`](test/compose.smoke.mjs), CI job `compose` |
+
+What it does not do: the hook is authenticated by a secret in its URL, not by a signature over the body. Anyone who has the URL can post to it, so keep it private like a password and rotate it if it leaks. Forward Email can also sign each delivery with an `X-Webhook-Signature` header (the key comes with paid plans); this inbox does not check that header yet. Mail without a Message-ID gets a random ID, so a retry of it is stored twice. A retry that arrives after you delete a message stores it again.
 
 ## What it does
 
@@ -131,11 +156,24 @@ Try it without any provider account: `npm run dev:oidc` starts the inbox with fi
 
 The shared password holds the admin role. A missing role returns 403.
 
-## Source
+## Typed client and CLI
 
-`src/inbox.mjs` contains the handler and shared reader; `src/incoming.mjs` validates deliveries and `src/mail-store.mjs` handles conditional storage updates. `netlify/functions/mail.mjs` wires it into Netlify. `tools/setup.mjs` and `tools/doctor.mjs` provide setup and diagnostics. `demo/messages.mjs` contains only fictional fixtures. `tools/build-demo.mjs` builds the static demo from the same reader, extracting CSS and JavaScript into separate files for a strict host policy.
+[Install the client and try the read-only CLI](https://www.evolvetech.dev/developers/inbox/) with fictional mail and no account. `node tools/inbox.mjs --demo list` works from a checkout without contacting a server. `npm run sdk:pack` builds a dependency-free, npm-compatible tarball from an explicit source allowlist. See [the package guide](docs/sdk-readme.md) for TypeScript imports, cancellation, typed errors and live deployment settings.
 
-EvolveTech's original function lives in the [website repository](https://github.com/anthony-firn/evolvetech.dev). This standalone repository contains no mailbox exports, account passwords, webhook secrets or production provider settings.
+## Self-host with Docker Compose and PostgreSQL
+
+For a self-hosted Node.js inbox, an optional PostgreSQL adapter stores each message and its listing fields in one atomic row, with primary-key duplicate protection, versioned authentication reservations and transactional import. The existing Netlify Blobs deployment is unchanged. See [setup, schema, backup/restore, tests and limits](docs/postgres.md). This backend is locally tested against PostgreSQL 17; it is not the live EvolveTech mailbox.
+
+`compose.yml` builds the Node.js server, starts PostgreSQL 17, applies the schema in a one-off step and serves the inbox on `127.0.0.1:4195` only. Secrets come from a private `.env` file, which Git ignores. The first command creates one with random values unless you already have one; if you do, add a `POSTGRES_PASSWORD` line to it.
+
+```sh
+(umask 077; test -e .env || printf 'MAIL_PASSWORD=%s\nMAIL_HOOK_SECRET=%s\nPOSTGRES_PASSWORD=%s\n' \
+  "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .env)
+docker compose up -d --build --wait
+node --env-file=.env test/compose.smoke.mjs  # optional: one fictional delivery sent 6 times, stored once, then deleted
+```
+
+Open `http://localhost:4195/mail` and unlock it with `MAIL_PASSWORD` from `.env`. Before you point Forward Email at it, put it behind a reverse proxy that provides HTTPS and request limits, then forward parsed JSON to `/mail/hook/<MAIL_HOOK_SECRET>`. Every client reaches the server through the proxy and Docker's port mapping, so they share one budget for failed reader sign-ins. In this file one database role both creates the schema and runs the inbox; [docs/postgres.md](docs/postgres.md) describes separate migration and runtime roles. `docker compose down` stops the inbox and keeps the mail volume; `docker compose down -v` deletes the mail.
 
 ## Reliability and developer access (0.2)
 
@@ -143,13 +181,11 @@ Reader authentication uses bounded reservations in shared storage, including acr
 
 The Fetch client has TypeScript declarations, cancellation, typed errors and no automatic retries. Setup, doctor and staged rotation support JSON output. See the [client quickstart](docs/client.md) and [security case study](docs/security.md) for architecture, failure behavior, test evidence and operational limits. Run `npm test`, `npm run typecheck` and `npm run test:e2e` to check a release.
 
-## Developer quickstart
+## Source
 
-[Install the client and try the read-only CLI](https://www.evolvetech.dev/developers/inbox/) with fictional mail and no account. `node tools/inbox.mjs --demo list` works from a checkout without contacting a server. `npm run sdk:pack` builds a dependency-free, npm-compatible tarball from an explicit source allowlist. See [the package guide](docs/sdk-readme.md) for TypeScript imports, cancellation, typed errors and live deployment settings.
+`src/inbox.mjs` contains the handler and shared reader; `src/incoming.mjs` validates deliveries and `src/mail-store.mjs` handles conditional storage updates. `netlify/functions/mail.mjs` wires it into Netlify. `tools/setup.mjs` and `tools/doctor.mjs` provide setup and diagnostics. `tools/serve-postgres.mjs` is the self-hosted server; `Dockerfile` and `compose.yml` package it. `demo/messages.mjs` contains only fictional fixtures. `tools/build-demo.mjs` builds the static demo from the same reader, extracting CSS and JavaScript into separate files for a strict host policy.
 
-## Optional PostgreSQL server
-
-For a self-hosted Node.js inbox, an optional PostgreSQL adapter stores each message and its listing fields in one atomic row, with primary-key duplicate protection, versioned authentication reservations and transactional import. The existing Netlify Blobs deployment is unchanged. See [setup, schema, backup/restore, tests and limits](docs/postgres.md). This backend is locally tested against PostgreSQL 17; it is not the live EvolveTech mailbox.
+EvolveTech's original function lives in the [website repository](https://github.com/anthony-firn/evolvetech.dev). This standalone repository contains no mailbox exports, account passwords, webhook secrets or production provider settings.
 
 ## License
 
