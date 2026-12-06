@@ -1,0 +1,14 @@
+# The image needs only package files, db/, src/ and two tools. Keep secrets and local state out of the build context.
+.env
+.env.*
+.mail-setup.md
+.git
+.github
+.netlify
+node_modules
+build
+public
+test
+docs
+demo
+*.log

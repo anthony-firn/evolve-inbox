@@ -1,0 +1,67 @@
+# Self-hosted Evolve Inbox: the Node.js server with PostgreSQL 17 storage.
+# Secrets come from your environment or a private .env file next to this one (Git ignores it); see the README.
+# The inbox listens on 127.0.0.1:4195 only. Put HTTPS in front of it before a forwarding provider uses it.
+name: evolve-inbox
+
+x-database-url: &database-url
+  DATABASE_URL: postgres://inbox:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/inbox
+
+services:
+  db:
+    # postgres:17.12-alpine, pinned by digest
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: inbox
+      POSTGRES_DB: inbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - mail-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inbox -d inbox"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # Applies db/001-inbox.sql once per start; it is idempotent and serialized by an advisory lock.
+  migrate:
+    build: .
+    image: evolve-inbox:local
+    command: ["node", "tools/postgres.mjs", "migrate"]
+    environment:
+      <<: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  inbox:
+    build: .
+    image: evolve-inbox:local
+    environment:
+      <<: *database-url
+      MAIL_PASSWORD: ${MAIL_PASSWORD:?set MAIL_PASSWORD in .env}
+      MAIL_HOOK_SECRET: ${MAIL_HOOK_SECRET:?set MAIL_HOOK_SECRET in .env}
+      MAIL_DOMAIN: ${MAIL_DOMAIN:-}
+      MAIL_LABEL: ${MAIL_LABEL:-Evolve Inbox}
+    ports:
+      - "127.0.0.1:4195:4195"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4195/mail"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+volumes:
+  mail-db:
