@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { test } from 'node:test';
+
+// Compose passes only the variables it names. A setting missing from compose.yml would be dropped
+// without a warning: MAIL_PASSWORD_LOGIN=off would leave the shared password on.
+test('compose.yml passes every setting the inbox reads', async () => {
+  const src = new URL('../src/', import.meta.url);
+  const files = (await readdir(src)).filter((file) => file.endsWith('.mjs'));
+  const code = (await Promise.all(files.map((file) => readFile(new URL(file, src), 'utf8')))).join('\n');
+  const names = new Set([...code.matchAll(/setting\('(MAIL_[A-Z_]+)'\)/g)].map((match) => match[1]));
+  // credential() also reads <name>_PREVIOUS and <name>_PREVIOUS_UNTIL for staged rotation.
+  for (const name of ['MAIL_PASSWORD', 'MAIL_HOOK_SECRET']) names.add(name + '_PREVIOUS').add(name + '_PREVIOUS_UNTIL');
+  assert.ok(names.has('MAIL_PASSWORD_LOGIN') && names.has('MAIL_OIDC_ENABLED') && names.size >= 19, 'the setting scan found the known settings');
+  const compose = await readFile(new URL('../compose.yml', import.meta.url), 'utf8');
+  assert.deepEqual([...names].filter((name) => !compose.includes(`${name}: \${${name}:`)), []);
+});

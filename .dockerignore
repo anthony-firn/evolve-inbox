@@ -1,0 +1,9 @@
+# Allowlist: the build context holds only what the Dockerfile copies. Everything else stays out, including
+# .env, setup notes and mail backups (MAIL_EXPORT_FILE) written at the top of the checkout.
+*
+!package.json
+!package-lock.json
+!db
+!src
+!tools/postgres.mjs
+!tools/serve-postgres.mjs

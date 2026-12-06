@@ -19,6 +19,8 @@ npm run postgres -- migrate
 npm run serve:postgres
 ```
 
+To run this server and PostgreSQL 17 in containers instead, use `compose.yml` in the repository root ([quick start](../README.md#self-host-with-docker-compose-and-postgresql)). It reads the same settings from a private `.env` file and does not publish the PostgreSQL port. It uses one database role, a superuser created by the official image, for both the migration and the server; use the separate roles below if you need least privilege. `POSTGRES_PASSWORD` goes into the database URL unencoded, so use hex or another URL-safe value.
+
 The migration is explicit and idempotent. It creates two prefixed tables, a revision sequence and a descending timestamp/ID index. An advisory transaction lock serializes migration calls. It does not inspect or copy any Netlify mailbox. Give the migration connection schema-creation rights; the runtime role needs SELECT/INSERT/UPDATE/DELETE on the two tables and USAGE on the sequence, not schema ownership.
 
 The server binds to 127.0.0.1:4195 by default. `MAIL_HTTP_HOST` and `MAIL_HTTP_PORT` override that. Put it behind a reverse proxy that provides HTTPS and request limits before configuring a forwarding provider. Forward parsed JSON to the same `/mail/hook/<secret>` path. Reader routes remain `/mail` and `/mail/api/*`. Configure a valid CA for remote database TLS; the adapter does not turn certificate verification off.
