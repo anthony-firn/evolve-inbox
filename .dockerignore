@@ -1,14 +1,9 @@
-# The image needs only package files, db/, src/ and two tools. Keep secrets and local state out of the build context.
-.env
-.env.*
-.mail-setup.md
-.git
-.github
-.netlify
-node_modules
-build
-public
-test
-docs
-demo
-*.log
+# Allowlist: the build context holds only what the Dockerfile copies. Everything else stays out, including
+# .env, setup notes and mail backups (MAIL_EXPORT_FILE) written at the top of the checkout.
+*
+!package.json
+!package-lock.json
+!db
+!src
+!tools/postgres.mjs
+!tools/serve-postgres.mjs

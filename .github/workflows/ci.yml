@@ -67,7 +67,34 @@ jobs:
             echo "$name=$value" >> .env
           done
       - run: docker compose up -d --build --wait
-      - run: node --env-file=.env test/compose.smoke.mjs
+      - name: Deliver, deduplicate and delete over HTTP
+        run: |
+          out=$(node --env-file=.env test/compose.smoke.mjs)
+          echo "$out"
+          grep -qF 'six copies stored once' <<<"$out"
+      - name: Staged rotation reaches the container (old hook secret works until its deadline)
+        run: |
+          umask 077
+          old=$(sed -n 's/^MAIL_HOOK_SECRET=//p' .env)
+          new=$(openssl rand -hex 24)
+          echo "::add-mask::$new"
+          sed -i '/^MAIL_HOOK_SECRET=/d' .env
+          printf 'MAIL_HOOK_SECRET=%s\nMAIL_HOOK_SECRET_PREVIOUS=%s\nMAIL_HOOK_SECRET_PREVIOUS_UNTIL=%s\n' \
+            "$new" "$old" "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" >> .env
+          docker compose up -d --wait
+          out=$(node --env-file=.env test/compose.smoke.mjs)
+          echo "$out"
+          grep -qF 'old and new hook secrets during rotation' <<<"$out"
+      - name: A passed deadline and MAIL_PASSWORD_LOGIN=off reach the container
+        run: |
+          sed -i '/^MAIL_HOOK_SECRET_PREVIOUS_UNTIL=/d' .env
+          printf 'MAIL_HOOK_SECRET_PREVIOUS_UNTIL=%s\nMAIL_PASSWORD_LOGIN=off\n' \
+            "$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)" >> .env
+          docker compose up -d --wait
+          out=$(node --env-file=.env test/compose.smoke.mjs)
+          echo "$out"
+          grep -qF 'previous hook secret after its deadline: 404' <<<"$out"
+          grep -qF 'MAIL_PASSWORD_LOGIN=off: 401' <<<"$out"
       - if: failure()
         run: docker compose logs --no-color
       - if: always()
