@@ -84,6 +84,9 @@ test('previous credentials require an explicit bounded deadline, independent rol
   settings.MAIL_PASSWORD_PREVIOUS_UNTIL = '2026-11-03T13:00:00Z';
   settings.MAIL_HOOK_SECRET_PREVIOUS = 'old-reader'; assert.equal(check(), null);
   delete settings.MAIL_HOOK_SECRET_PREVIOUS;
+  // Nor when it is the other role's current credential: the old reader password became the webhook secret.
+  settings.MAIL_HOOK_SECRET = 'old-reader'; assert.equal(check(), null);
+  settings.MAIL_HOOK_SECRET = secrets.MAIL_HOOK_SECRET; assert.equal(check(), 'previous');
   settings.MAIL_PASSWORD = ''; assert.equal(check(), null);
 });
 
