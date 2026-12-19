@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createInbox } from '../src/inbox.mjs';
-import { AUTH_SLOTS, AUTH_WINDOW_MS, credential, reserveAuthentication } from '../src/security.mjs';
+import { AUTH_SLOTS, AUTH_WINDOW_MS, clientAddress, credential, reserveAuthentication, trustedProxies } from '../src/security.mjs';
 
 function memory() {
   const data = new Map(); let revision = 0;
@@ -48,6 +48,32 @@ test('successful authentication releases its slot; request headers cannot spoof 
   const delivery = new Request('https://example.com/mail/hook/' + secrets.MAIL_HOOK_SECRET, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   // This minimal store cannot maintain an inbox index; authorization gets past 404.
   assert.notEqual((await handle(delivery, ip)).status, 404);
+});
+
+test('behind a trusted reverse proxy each client has its own failed-attempt budget', async () => {
+  const store = memory();
+  const handle = createInbox({ store: () => store, setting: (name) => secrets[name] || '', audit: () => {} });
+  const proxies = trustedProxies('127.0.0.1, 172.16.0.0/12');
+  // The proxy appends the address it saw, so what a client sends itself stays on the left.
+  const via = (password, forwarded, peer = '172.18.0.1') => handle(request(password), { ip: clientAddress(peer, forwarded, proxies) });
+  for (let i = 0; i < AUTH_SLOTS; i++) assert.equal((await via('wrong', '203.0.113.9')).status, 401);
+  assert.equal((await via('wrong', '198.51.100.7, 203.0.113.9')).status, 429);
+  assert.equal((await via(secrets.MAIL_PASSWORD, '198.51.100.7')).status, 200);
+  // Unset (the default), every client behind the proxy shares the proxy's budget, as before.
+  for (let i = 0; i < AUTH_SLOTS; i++) await handle(request(), { ip: clientAddress('172.18.0.1', '203.0.113.9', null) });
+  assert.equal((await handle(request(secrets.MAIL_PASSWORD), { ip: clientAddress('172.18.0.1', '198.51.100.7', null) })).status, 429);
+});
+
+test('only a listed proxy can name the client address', () => {
+  const proxies = trustedProxies('127.0.0.1,::1,10.0.0.0/8');
+  assert.equal(clientAddress('127.0.0.1', '198.51.100.7', null), '127.0.0.1');
+  assert.equal(clientAddress('192.0.2.50', '198.51.100.7', proxies), '192.0.2.50');
+  assert.equal(clientAddress('127.0.0.1', '198.51.100.7', proxies), '198.51.100.7');
+  assert.equal(clientAddress('::ffff:127.0.0.1', '1.1.1.1, 198.51.100.7, 10.0.0.2', proxies), '198.51.100.7');
+  assert.equal(clientAddress('::1', '2001:db8::7', proxies), '2001:db8::7');
+  assert.equal(clientAddress('127.0.0.1', undefined, proxies), '127.0.0.1');
+  assert.equal(clientAddress('127.0.0.1', 'not-an-address', proxies), 'not-an-address');
+  for (const bad of ['', 'localhost', '10.0.0.0/33', '10.0.0.0/8/1', '127.0.0.1,', '::1/129']) assert.throws(() => trustedProxies(bad), /MAIL_TRUSTED_PROXIES/);
 });
 
 test('authentication fails closed on missing versions, unconfirmed writes and storage errors', async () => {

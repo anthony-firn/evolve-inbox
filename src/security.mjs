@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 
 export const AUTH_WINDOW_MS = 60_000;
 export const AUTH_SLOTS = 20;
@@ -24,7 +24,8 @@ export function credential(value, name, setting, now = Date.now()) {
 
 /** Reserve before checking credentials. No counters or read-modify-write increments.
  * Fixed buckets bound storage; collisions and clients behind NAT share a budget.
- * Only platform context.ip is trusted. Headers never select a bucket.
+ * Only context.ip is trusted: Netlify's, or the self-hosted server's socket peer (clientAddress). Headers never
+ * select a bucket here.
  */
 export async function reserveAuthentication(store, context, secret, now = Date.now()) {
   const ip = typeof context?.ip === 'string' && isIP(context.ip) ? context.ip : 'unknown';
@@ -45,6 +46,34 @@ export async function reserveAuthentication(store, context, secret, now = Date.n
     } };
   }
   return { retryAfter: Math.max(1, Math.ceil((retryAt - now) / 1000)) };
+}
+
+/** MAIL_TRUSTED_PROXIES for a self-hosted server: the reverse proxy's addresses or CIDR ranges, as the server sees
+ * them, separated by commas. Anything else throws, so a typo stops startup instead of trusting the wrong hop.
+ */
+export function trustedProxies(value) {
+  const list = new BlockList();
+  for (const entry of value.split(',').map((v) => v.trim())) {
+    const [address, bits, extra] = entry.split('/');
+    const family = isIP(address);
+    if (!family || extra !== undefined || (bits !== undefined && !(/^\d{1,3}$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128)))) {
+      throw new Error('MAIL_TRUSTED_PROXIES must list IP addresses or CIDR ranges');
+    }
+    if (bits === undefined) list.addAddress(address, 'ipv' + family); else list.addSubnet(address, Number(bits), 'ipv' + family);
+  }
+  return list;
+}
+
+const unmapped = (ip = '') => /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip) ? ip.slice(7) : ip;
+/** Without trusted proxies the socket peer is the client. Otherwise X-Forwarded-For is read from the right while each
+ * hop is a listed proxy; the first other address is the client. What a client sends itself stays on the left.
+ */
+export function clientAddress(peer, forwardedFor, proxies) {
+  if (!proxies) return peer;
+  const hops = forwardedFor ? forwardedFor.split(',') : [];
+  let ip = unmapped(peer);
+  while (hops.length && isIP(ip) && proxies.check(ip, 'ipv' + isIP(ip))) ip = unmapped(hops.pop().trim());
+  return ip;
 }
 
 export const noStore = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };

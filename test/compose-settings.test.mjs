@@ -11,6 +11,10 @@ test('compose.yml passes every setting the inbox reads', async () => {
   const names = new Set([...code.matchAll(/setting\('(MAIL_[A-Z_]+)'\)/g)].map((match) => match[1]));
   // credential() also reads <name>_PREVIOUS and <name>_PREVIOUS_UNTIL for staged rotation.
   for (const name of ['MAIL_PASSWORD', 'MAIL_HOOK_SECRET']) names.add(name + '_PREVIOUS').add(name + '_PREVIOUS_UNTIL');
+  // The server reads a few settings itself; the image fixes its listen address and port.
+  const server = await readFile(new URL('../tools/serve-postgres.mjs', import.meta.url), 'utf8');
+  const image = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
+  for (const [, name] of server.matchAll(/process\.env\.(MAIL_[A-Z_]+)/g)) if (!image.includes(name + '=')) names.add(name);
   assert.ok(names.has('MAIL_PASSWORD_LOGIN') && names.has('MAIL_OIDC_ENABLED') && names.size >= 19, 'the setting scan found the known settings');
   const compose = await readFile(new URL('../compose.yml', import.meta.url), 'utf8');
   assert.deepEqual([...names].filter((name) => !compose.includes(`${name}: \${${name}:`)), []);
