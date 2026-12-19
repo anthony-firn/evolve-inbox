@@ -80,7 +80,7 @@ export const noStore = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, 
 export const json = (body, status = 200) => Response.json(body, { status, headers: noStore });
 
 // Keep the schema closed: never accept request URLs, exception messages or mail data.
-const events = new Set(['auth_rejected', 'auth_throttled', 'previous_credential_used', 'delivery_accepted', 'message_deleted', 'storage_unavailable',
+const events = new Set(['auth_rejected', 'auth_throttled', 'previous_credential_used', 'delivery_accepted', 'message_deleted', 'storage_unavailable', 'inbox_full',
   'signin_succeeded', 'signin_denied', 'signout', 'access_denied']);
 const reasons = new Set(['not_configured', 'no_transaction', 'idp_error', 'callback_invalid', 'token_rejected', 'id_token_invalid',
   'idp_unavailable', 'email_unverified', 'no_role', 'role', 'origin', 'session']);

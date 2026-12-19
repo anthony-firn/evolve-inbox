@@ -46,6 +46,7 @@ For manual setup, copy `.env.example` to `.env` and generate each secret indepen
 | `MAIL_LABEL` | Inbox name in the reader | No; defaults to Evolve Inbox |
 | `MAIL_DOMAIN` | Domain shown in setup guidance and checked by the doctor | For the doctor |
 | `MAIL_SITE_URL` | Stable HTTPS origin checked by the doctor | For the doctor; local use only |
+| `MAIL_MAX_MESSAGES` | Flood cap: once the list holds this many messages (1 to 2,000), new mail gets a 507 until you delete some | No; off unless set |
 | `MAIL_HOOK_SIGNING_KEY` | Forward Email's webhook signature verification key; deliveries must then carry a valid `X-Webhook-Signature` | No; off unless set |
 
 ## 3. Add settings to Netlify and redeploy
@@ -116,6 +117,7 @@ Send a real message from another account to your chosen alias. Check that it arr
 | No mail after the checks pass | Check the alias destination, exact webhook secret, MX propagation and Forward Email delivery errors; send from a separate account. |
 | Webhook returns 400 or 415 | Use parsed JSON with `Content-Type: application/json` and `raw=false`; this app does not accept raw MIME. |
 | Webhook returns 401 | `MAIL_HOOK_SIGNING_KEY` does not match the domain's current verification key at Forward Email, or the domain has none. Copy the key again or remove the setting, then redeploy; Forward Email retries the held deliveries. |
+| Webhook returns 507 | The inbox holds `MAIL_MAX_MESSAGES` messages. Delete mail or raise the cap; Forward Email retries the held deliveries. |
 | Webhook returns 413 | The entire JSON payload exceeds 5,000,000 bytes, including attachments. Byte-array JSON can be much larger than the original file. Hosting limits also apply. |
 | Webhook returns 503 | Storage or index updates could not be confirmed. Keep provider retries enabled; retries with the same Message-ID and content reuse the stored message. |
 | A webhook secret was published | Remove the public value, rotate `MAIL_HOOK_SECRET` in Netlify, redeploy, and update the private alias or encrypted rule. Rotate the reader password too if it was exposed. |

@@ -25,6 +25,12 @@ export function createInbox({
   async function receive(req) {
     let item = await readIncoming(req, setting('MAIL_HOOK_SIGNING_KEY'));
     const s = store();
+    const cap = messageCap(setting('MAIL_MAX_MESSAGES'));
+    if (cap) {
+      // Simultaneous deliveries can pass the cap by a few; nothing is evicted, so the list never drops real mail.
+      const index = (await s.get('index', { type: 'json' })) ?? [];
+      if (index.length >= cap && !index.some((m) => m.id === item.id)) throw new InvalidMail('The inbox is full. Delete messages to receive more.', 507);
+    }
     if (s.receiveMessage) {
       await s.receiveMessage(item);
       return new Response('ok', { headers: noStore });
@@ -63,6 +69,7 @@ export function createInbox({
       catch (error) {
         if (error instanceof InvalidMail) {
           if (error.status === 401) record('auth_rejected', 'inbound');
+          if (error.status === 507) record('inbox_full', 'inbound');
           return json({ error: error.message }, error.status);
         }
         record('storage_unavailable', 'inbound');
@@ -146,6 +153,14 @@ export function createInbox({
     return new Response('not found', { status: 404 });
   };
 
+}
+
+// Optional flood cap: once the list holds this many messages, new mail gets a 507, which Forward Email retries.
+function messageCap(value) {
+  if (!value) return 0;
+  if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 2000) return Number(value);
+  console.error('MAIL_MAX_MESSAGES must be a whole number from 1 to 2000; inbound mail is not capped until it is.');
+  return 0;
 }
 
 /** The live inbox and the static demonstration share the same reader UI. */
