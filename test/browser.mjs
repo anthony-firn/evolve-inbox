@@ -64,6 +64,8 @@ try {
   await page.getByText('Fictional messages for this public demo.', { exact: false }).waitFor();
   await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
   assert.ok(!(await page.locator('.list').innerText()).includes('[object Object]'));
+  // Only DMARC ties a pass to the From domain; SPF and DKIM can pass for any domain the sender controls.
+  assert.deepEqual(await page.locator('.reader .badge.good').allInnerTexts(), ['DMARC pass']);
   assert.ok(!(await page.getByRole('button', { name: /Your new inbox is ready/ }).innerText()).includes('📎'));
   assert.ok((await page.getByRole('button', { name: /Notes from our project review/ }).innerText()).includes('📎1'));
   assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), true);
