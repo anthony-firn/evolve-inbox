@@ -175,6 +175,7 @@ export function renderPage({ label = 'Evolve Inbox', domain = '', demoMessages =
   .muted { color: var(--muted); font-size: 13px; }
   .reader { padding: 16px; }
   .meta { display: grid; gap: 2px; margin-bottom: 12px; overflow-wrap: anywhere; }
+  .reader h2 { overflow-wrap: anywhere; }
   .tools { padding: 12px 16px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
   .tools label { display: flex; gap: 8px; align-items: center; }
   input[type="checkbox"] { width: auto; }

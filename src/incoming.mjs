@@ -19,7 +19,8 @@ const addresses = (field) => {
 };
 const result = (check) => {
   const value = check?.status?.result ?? check?.result ?? (Array.isArray(check?.results) ? check.results[0]?.status?.result : undefined);
-  return typeof value === 'string' ? value : undefined;
+  // Result codes are short words such as pass or softfail; the list repeats them for every message.
+  return typeof value === 'string' ? value.slice(0, 32) : undefined;
 };
 
 /** Bound the actual streamed body, including requests without Content-Length. */
