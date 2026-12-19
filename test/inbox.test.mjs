@@ -201,6 +201,31 @@ test('malformed and oversized webhook payloads are rejected without storing mess
   assert.equal(data.size, 0);
 });
 
+test('huge sender headers stay out of the inbox list; the message still opens and deletes', async () => {
+  const { request } = fixture();
+  const huge = 'S'.repeat(1_500_000);
+  for (const n of [1, 2, 3]) {
+    const body = { messageId: `<huge-${n}@example.org>`, from: { value: [{ name: huge, address: 'alex@example.org' }] }, to: huge, subject: 'Hi\u0000\u0007\n' + huge, text: 'Hello' };
+    assert.equal((await request('/hook/test-hook-secret', { method: 'POST', body })).status, 200);
+  }
+  const response = await request('/api/messages');
+  const text = await response.text();
+  // Bounded entries keep the full 2,000-message list to a few MB.
+  assert.ok(Buffer.byteLength(text) < 3 * 1024, `listing is ${Buffer.byteLength(text)} bytes`);
+  const listing = JSON.parse(text);
+  assert.equal(listing.length, 3);
+  for (const m of listing) {
+    for (const key of ['from', 'to', 'subject']) assert.ok(m[key].length <= 200, key);
+    assert.doesNotMatch(m.subject, /[\u0000-\u001f]/);
+    assert.ok(m.subject.startsWith('Hi S'));
+  }
+  const message = await (await request('/api/messages/' + listing[0].id)).json();
+  assert.equal(message.subject, 'Hi\u0000\u0007\n' + huge);
+  assert.equal(message.to, huge);
+  assert.equal((await request('/api/messages/' + listing[0].id, { method: 'DELETE' })).status, 200);
+  assert.equal((await (await request('/api/messages')).json()).length, 2);
+});
+
 test('base64 attachments and mailparser false HTML are supported', async () => {
   const { request } = fixture();
   const response = await request('/hook/test-hook-secret', { method: 'POST', body: { html: false, attachments: [{ filename: 'test.txt', content: 'aGVsbG8=', size: 999 }] } });

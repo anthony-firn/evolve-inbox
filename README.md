@@ -109,7 +109,7 @@ See the [complete setup guide](docs/setup.md) for settings, DNS records, trouble
 
 ## Storage and access
 
-Mail is kept in the site-wide `mail` store, with one `msg/<id>` object per message and an `index` object for the inbox list. Site-wide storage survives deployments. The list shows the newest 2,000 messages; older message objects are not automatically deleted.
+Mail is kept in the site-wide `mail` store, with one `msg/<id>` object per message and an `index` object for the inbox list. Site-wide storage survives deployments. The list shows the newest 2,000 messages; older message objects are not automatically deleted. Each list entry keeps the first 200 characters of the sender, recipients and subject on one line (140 of the text), so a few messages with huge headers cannot break the list; opening the message shows the full values. List entries saved by earlier versions keep their original length.
 
 The reader and message API use `MAIL_PASSWORD`. Webhook delivery uses the independent `MAIL_HOOK_SECRET` in its URL. There are no credentials embedded in the reader page or demo. HTML mail is sandboxed and receives a policy that blocks scripts and remote images. The page also sends `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and a restrictive Content Security Policy. Parsed webhook JSON is limited to 5,000,000 bytes; hosting limits also apply.
 

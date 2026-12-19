@@ -22,11 +22,15 @@ export async function updateIndex(store, change) {
   throw new Error('Inbox is busy; delivery must be retried');
 }
 
+// Listing fields come from the sender. One line of at most `max` characters each keeps an entry under
+// about 2.5 KB of JSON, so a few huge headers cannot break the 2,000-entry list. The message keeps the full values.
+const line = (value, max) => value.replace(/[\s\p{Cc}]+/gu, ' ').slice(0, max).toWellFormed();
+
 export function metadata(item) {
   return {
-    id: item.id, receivedAt: item.receivedAt, from: item.from,
-    to: item.recipients.join(', ') || item.to, subject: item.subject,
-    preview: item.text.replace(/\s+/g, ' ').slice(0, 140),
+    id: item.id, receivedAt: item.receivedAt, from: line(item.from, 200),
+    to: line(item.recipients.join(', ') || item.to, 200), subject: line(item.subject, 200),
+    preview: line(item.text, 140),
     attachments: item.attachments.length, auth: item.auth,
   };
 }
