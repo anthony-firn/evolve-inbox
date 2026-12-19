@@ -241,6 +241,24 @@ test('with MAIL_HOOK_SIGNING_KEY set, only deliveries signed like Forward Email 
   assert.equal((await (await request('/api/messages')).json())[0].subject, 'Se\u00f1al');
 });
 
+test('MAIL_MAX_MESSAGES refuses new mail with a retryable 507 once the inbox is full', async () => {
+  const { request, data } = fixture({ MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret', MAIL_MAX_MESSAGES: '2' });
+  const deliver = (n) => request('/hook/test-hook-secret', { method: 'POST', body: { messageId: `<cap-${n}@example.org>`, subject: 'Cap ' + n } });
+  assert.equal((await deliver(1)).status, 200);
+  assert.equal((await deliver(2)).status, 200);
+  assert.equal((await deliver(3)).status, 507);
+  assert.equal([...data.keys()].filter((key) => key.startsWith('msg/')).length, 2);
+  // A provider retry of mail that is already stored still gets its 200.
+  assert.equal((await deliver(2)).status, 200);
+  const [newest] = await (await request('/api/messages')).json();
+  assert.equal((await request('/api/messages/' + newest.id, { method: 'DELETE' })).status, 200);
+  assert.equal((await deliver(3)).status, 200);
+  for (const value of ['0', '2001', '1.5', 'lots']) {
+    const uncapped = fixture({ MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret', MAIL_MAX_MESSAGES: value });
+    for (const n of [1, 2, 3]) assert.equal((await uncapped.request('/hook/test-hook-secret', { method: 'POST', body: { subject: 'Free ' + n } })).status, 200);
+  }
+});
+
 test('base64 attachments and mailparser false HTML are supported', async () => {
   const { request } = fixture();
   const response = await request('/hook/test-hook-secret', { method: 'POST', body: { html: false, attachments: [{ filename: 'test.txt', content: 'aGVsbG8=', size: 999 }] } });
