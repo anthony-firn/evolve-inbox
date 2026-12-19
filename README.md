@@ -187,7 +187,7 @@ The Fetch client has TypeScript declarations, cancellation, typed errors and no 
 
 `src/inbox.mjs` contains the handler and shared reader; `src/incoming.mjs` validates deliveries and `src/mail-store.mjs` handles conditional storage updates. `netlify/functions/mail.mjs` wires it into Netlify. `tools/setup.mjs` and `tools/doctor.mjs` provide setup and diagnostics. `tools/serve-postgres.mjs` is the self-hosted server; `Dockerfile` and `compose.yml` package it. `demo/messages.mjs` contains only fictional fixtures. `tools/build-demo.mjs` builds the static demo from the same reader, extracting CSS and JavaScript into separate files for a strict host policy.
 
-EvolveTech's original function lives in the [website repository](https://github.com/anthony-firn/evolvetech.dev). This standalone repository contains no mailbox exports, account passwords, webhook secrets or production provider settings.
+EvolveTech's live function is in the [website repository](https://github.com/anthony-firn/evolvetech-site/blob/main/netlify/functions/mail.mjs) and runs a pinned copy of this package. This standalone repository contains no mailbox exports, account passwords, webhook secrets or production provider settings.
 
 ## License
 
