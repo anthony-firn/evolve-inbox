@@ -22,9 +22,13 @@ export async function updateIndex(store, change) {
   throw new Error('Inbox is busy; delivery must be retried');
 }
 
+// Unpaired surrogates become U+FFFD. toWellFormed is Node 20+; an older function runtime uses the same replacement by hand.
+export const wellFormed = (value) => value.toWellFormed?.() ??
+  value.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+
 // Listing fields come from the sender. One line of at most `max` characters each keeps an entry under
 // about 2.5 KB of JSON, so a few huge headers cannot break the 2,000-entry list. The message keeps the full values.
-const line = (value, max) => value.replace(/[\s\p{Cc}]+/gu, ' ').slice(0, max).toWellFormed();
+const line = (value, max) => wellFormed(value.replace(/[\s\p{Cc}]+/gu, ' ').slice(0, max));
 
 export function metadata(item) {
   return {

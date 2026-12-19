@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { metadata } from './mail-store.mjs';
+import { metadata, wellFormed } from './mail-store.mjs';
 
 const insert = `INSERT INTO evolve_inbox_messages
   (id, received_at, sender, recipients, subject, preview, attachment_count, auth, content)
@@ -18,7 +18,7 @@ function values(item) {
 
 // jsonb refuses U+0000 and unpaired surrogates, which a sender can put in an encoded header. Store U+FFFD instead,
 // so a provider retry is not refused forever. The listing columns are already single clean lines (metadata).
-const jsonb = (value) => JSON.stringify(value, (key, v) => typeof v === 'string' ? v.replaceAll('\0', '\ufffd').toWellFormed() : v);
+const jsonb = (value) => JSON.stringify(value, (key, v) => typeof v === 'string' ? wellFormed(v.replaceAll('\0', '\ufffd')) : v);
 
 async function transaction(pool, run) {
   const client = await pool.connect();
