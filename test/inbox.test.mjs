@@ -241,6 +241,16 @@ test('with MAIL_HOOK_SIGNING_KEY set, only deliveries signed like Forward Email 
   assert.equal((await (await request('/api/messages')).json())[0].subject, 'Se\u00f1al');
 });
 
+test('a pasted signing key is trimmed, and a blank one leaves the check off', async () => {
+  const body = JSON.stringify({ subject: 'Pasted key' });
+  const post = (settings, headers = {}) => fixture({ MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret', ...settings })
+    .handle(new Request('https://example.com/mail/hook/test-hook-secret', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body }));
+  const signature = createHmac('sha256', 'test-signing-key').update(body).digest('hex');
+  assert.equal((await post({ MAIL_HOOK_SIGNING_KEY: 'test-signing-key\n' }, { 'X-Webhook-Signature': signature })).status, 200);
+  assert.equal((await post({ MAIL_HOOK_SIGNING_KEY: ' test-signing-key ' })).status, 401);
+  assert.equal((await post({ MAIL_HOOK_SIGNING_KEY: '  \n' })).status, 200);
+});
+
 test('MAIL_MAX_MESSAGES refuses new mail with a retryable 507 once the inbox is full', async () => {
   const { request, data } = fixture({ MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret', MAIL_MAX_MESSAGES: '2' });
   const deliver = (n) => request('/hook/test-hook-secret', { method: 'POST', body: { messageId: `<cap-${n}@example.org>`, subject: 'Cap ' + n } });

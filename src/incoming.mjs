@@ -44,8 +44,10 @@ export async function readIncoming(req, signingKey = '') {
     chunks.push(value);
   }
   const body = Buffer.concat(chunks);
-  // 401 rather than 403 or 404: Forward Email retries it, so a key mix-up delays mail instead of bouncing it.
-  if (signingKey && !same((req.headers.get('x-webhook-signature') ?? '').trim().toLowerCase(), createHmac('sha256', signingKey).update(body).digest('hex'))) {
+  // A pasted key can end in a newline, and a blank one means off. 401 rather than 403 or 404: Forward Email defers it
+  // with a temporary SMTP error, so a key mix-up delays mail instead of bouncing it at once.
+  const key = signingKey.trim();
+  if (key && !same((req.headers.get('x-webhook-signature') ?? '').trim().toLowerCase(), createHmac('sha256', key).update(body).digest('hex'))) {
     throw new InvalidMail('Webhook signature does not match.', 401);
   }
   let msg;
