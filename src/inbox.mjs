@@ -1,6 +1,6 @@
 import { same, credential, reserveAuthentication, auditEvent, json, noStore } from './security.mjs';
 // Evolve Inbox: receive Forward Email webhooks, store messages in Netlify Blobs, and read them at /mail.
-// Server-only settings: MAIL_HOOK_SECRET and MAIL_PASSWORD; optional MAIL_OIDC_* (docs/auth-oidc.md).
+// Server-only settings: MAIL_HOOK_SECRET and MAIL_PASSWORD; optional MAIL_HOOK_SIGNING_KEY and MAIL_OIDC_* (docs/auth-oidc.md).
 // No credentials or real messages belong in this source.
 import { createHash } from 'node:crypto';
 import { getStore } from '@netlify/blobs';
@@ -23,7 +23,7 @@ export function createInbox({
 } = {}) {
   const oidc = createOidc({ setting, store, fetch, now });
   async function receive(req) {
-    let item = await readIncoming(req);
+    let item = await readIncoming(req, setting('MAIL_HOOK_SIGNING_KEY'));
     const s = store();
     if (s.receiveMessage) {
       await s.receiveMessage(item);
@@ -61,7 +61,10 @@ export function createInbox({
         return response;
       }
       catch (error) {
-        if (error instanceof InvalidMail) return json({ error: error.message }, error.status);
+        if (error instanceof InvalidMail) {
+          if (error.status === 401) record('auth_rejected', 'inbound');
+          return json({ error: error.message }, error.status);
+        }
         record('storage_unavailable', 'inbound');
         return new Response(JSON.stringify({ error: 'Delivery could not be stored. Please retry.' }), { status: 503, headers: { ...noStore, 'Content-Type': 'application/json', 'Retry-After': '5' } });
       }

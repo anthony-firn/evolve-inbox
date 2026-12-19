@@ -46,6 +46,7 @@ For manual setup, copy `.env.example` to `.env` and generate each secret indepen
 | `MAIL_LABEL` | Inbox name in the reader | No; defaults to Evolve Inbox |
 | `MAIL_DOMAIN` | Domain shown in setup guidance and checked by the doctor | For the doctor |
 | `MAIL_SITE_URL` | Stable HTTPS origin checked by the doctor | For the doctor; local use only |
+| `MAIL_HOOK_SIGNING_KEY` | Forward Email's webhook signature verification key; deliveries must then carry a valid `X-Webhook-Signature` | No; off unless set |
 
 ## 3. Add settings to Netlify and redeploy
 
@@ -67,6 +68,8 @@ Deploy previews should not receive production secrets. Netlify's site-wide `mail
 Add your email domain to Forward Email and verify it using its [setup instructions](https://forwardemail.net/en/faq). In its account dashboard, create a private alias with the webhook URL from `.mail-setup.md` as its destination. Keep `?raw=false` in the URL so the provider sends parsed content without a raw MIME copy. Keep attachments enabled.
 
 If you configure aliases through DNS, use Forward Email's [TXT encryption tool](https://forwardemail.net/en/encrypt) to encrypt the **complete** forwarding rule from your private guide. Publish only the encrypted result as the root TXT record. A plaintext webhook URL reveals the delivery secret to anyone querying DNS. Never publish `MAIL_PASSWORD` in DNS.
+
+Optional, on paid plans: copy the domain's Webhook Signature Payload Verification Key (My Account, Domains, Settings) into `MAIL_HOOK_SIGNING_KEY` and redeploy. The hook then also requires Forward Email's `X-Webhook-Signature`, the hex HMAC-SHA256 of the exact body, so the URL alone no longer lets anyone post mail or claim a DMARC pass. Set it only after the dashboard shows a key: unsigned deliveries get a 401. If you rotate the key at Forward Email, update the setting promptly. A 401 is retried by Forward Email, so a key mix-up delays mail rather than bouncing it.
 
 For manual setup, the destination format is:
 
@@ -112,6 +115,7 @@ Send a real message from another account to your chosen alias. Check that it arr
 | Storage check returns 503 | Review the function deployment, Netlify Blobs access and hosting limits. Retry after resolving the storage failure. |
 | No mail after the checks pass | Check the alias destination, exact webhook secret, MX propagation and Forward Email delivery errors; send from a separate account. |
 | Webhook returns 400 or 415 | Use parsed JSON with `Content-Type: application/json` and `raw=false`; this app does not accept raw MIME. |
+| Webhook returns 401 | `MAIL_HOOK_SIGNING_KEY` does not match the domain's current verification key at Forward Email, or the domain has none. Copy the key again or remove the setting, then redeploy; Forward Email retries the held deliveries. |
 | Webhook returns 413 | The entire JSON payload exceeds 5,000,000 bytes, including attachments. Byte-array JSON can be much larger than the original file. Hosting limits also apply. |
 | Webhook returns 503 | Storage or index updates could not be confirmed. Keep provider retries enabled; retries with the same Message-ID and content reuse the stored message. |
 | A webhook secret was published | Remove the public value, rotate `MAIL_HOOK_SECRET` in Netlify, redeploy, and update the private alias or encrypted rule. Rotate the reader password too if it was exposed. |
