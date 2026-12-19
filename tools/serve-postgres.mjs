@@ -34,7 +34,9 @@ try {
   server.on('error', () => { console.error('Inbox listener failed'); process.exitCode = 1; pool.end(); });
   server.listen(port, process.env.MAIL_HTTP_HOST || '127.0.0.1', () => console.log(`Evolve Inbox listening on port ${port}; use HTTPS at the reverse proxy.`));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => { pool.end(); }));
-} catch {
-  console.error('Inbox startup failed. Check database, migration, independent secrets, listen settings and MAIL_TRUSTED_PROXIES.');
+} catch (error) {
+  // A MAIL_TRUSTED_PROXIES error names the setting, never its value; other startup errors stay generic.
+  console.error(String(error?.message).startsWith('MAIL_TRUSTED_PROXIES') ? error.message
+    : 'Inbox startup failed. Check database, migration, independent secrets and listen settings.');
   await pool?.end(); process.exitCode = 1;
 }
