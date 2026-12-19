@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createPostgresStore } from '../src/postgres-store.mjs';
+
+// PostgreSQL refuses U+0000 in text and jsonb, and unpaired surrogates in jsonb (test/postgres.integration.mjs).
+test('PostgreSQL parameters never carry U+0000 or unpaired surrogates from a sender', async () => {
+  const calls = [];
+  const store = createPostgresStore({ query: async (sql, params) => { calls.push(params); return { rowCount: 1, rows: [] }; } });
+  await store.receiveMessage({ id: 'mail-000000000001', receivedAt: 1, from: 'A\u0000 <a@example.org>', to: 'b@example.org', recipients: ['b@example.org'],
+    subject: 'Bad\u0000subject\ud800', text: 'Text\u0000', html: '<p>\udc00</p>', attachments: [{ filename: 'a\u0000.txt' }], auth: { spf: 'pass\u0000' } });
+  for (const value of calls[0].filter((v) => typeof v === 'string')) {
+    assert.ok(!value.includes('\u0000') && value.isWellFormed());
+    assert.doesNotMatch(value, /\\u0000|\\ud[89a-f]/i);
+  }
+  const content = JSON.parse(calls[0][8]);
+  assert.equal(content.subject, 'Bad\ufffdsubject\ufffd');
+  assert.equal(content.attachments[0].filename, 'a\ufffd.txt');
+  assert.equal(content.id, 'mail-000000000001');
+});

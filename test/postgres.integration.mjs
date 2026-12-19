@@ -32,6 +32,16 @@ await test('PostgreSQL storage contract against a real database', async (t) => {
     assert.equal(list.filter((x) => x.id === original.id).length, 1);
     assert.equal(list.find((x) => x.id === original.id).receivedAt, 10);
   });
+  await t.test('a NUL or unpaired surrogate from the sender is stored, not refused on every retry', async () => {
+    const odd = { ...item('nul-and-surrogate'), subject: 'Bad\u0000subject\ud800', text: 'Text\u0000', html: '<p>\udc00</p>',
+      attachments: [{ filename: 'a\u0000.txt', contentType: 'text/plain', size: 0, data: '' }] };
+    await store.receiveMessage(odd);
+    const stored = await store.get('msg/'+odd.id);
+    assert.equal(stored.subject, 'Bad\ufffdsubject\ufffd');
+    assert.equal(stored.attachments[0].filename, 'a\ufffd.txt');
+    // The list keeps one line: control characters, NUL included, become a space.
+    assert.equal((await store.get('index')).find((r) => r.id === odd.id).subject, 'Bad subject\ufffd');
+  });
   await t.test('a SQL constraint failure rolls back the whole import, including preceding successful inserts', async () => {
     await pool.query(`ALTER TABLE evolve_inbox_messages ADD CONSTRAINT integration_reject_subject CHECK(subject <> 'reject-in-database')`);
     const first = item('rollback-first'), second = { ...item('rollback-second'), subject: 'reject-in-database' };
