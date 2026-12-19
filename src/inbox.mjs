@@ -155,7 +155,7 @@ export function createInbox({
 
 }
 
-// Optional flood cap: once the list holds this many messages, new mail gets a 507, which Forward Email retries.
+// Optional flood cap: once the list holds this many messages, new mail gets a 507, which Forward Email defers (421).
 function messageCap(value) {
   if (!value) return 0;
   if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 2000) return Number(value);
