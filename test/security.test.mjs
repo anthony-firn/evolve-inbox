@@ -74,6 +74,8 @@ test('only a listed proxy can name the client address', () => {
   assert.equal(clientAddress('127.0.0.1', undefined, proxies), '127.0.0.1');
   assert.equal(clientAddress('127.0.0.1', 'not-an-address', proxies), 'not-an-address');
   for (const bad of ['', 'localhost', '10.0.0.0/33', '10.0.0.0/8/1', '127.0.0.1,', '::1/129']) assert.throws(() => trustedProxies(bad), /MAIL_TRUSTED_PROXIES/);
+  // A /0 range would trust every address, so any client could name its own budget.
+  for (const everything of ['0.0.0.0/0', '::/0', '127.0.0.1, ::/00']) assert.throws(() => trustedProxies(everything), /MAIL_TRUSTED_PROXIES must not use a \/0 range/);
 });
 
 test('authentication fails closed on missing versions, unconfirmed writes and storage errors', async () => {

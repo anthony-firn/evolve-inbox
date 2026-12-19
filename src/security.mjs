@@ -57,8 +57,9 @@ export function trustedProxies(value) {
     const [address, bits, extra] = entry.split('/');
     const family = isIP(address);
     if (!family || extra !== undefined || (bits !== undefined && !(/^\d{1,3}$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128)))) {
-      throw new Error('MAIL_TRUSTED_PROXIES must list IP addresses or CIDR ranges');
+      throw new Error('MAIL_TRUSTED_PROXIES must list IP addresses or CIDR ranges, separated by commas.');
     }
+    if (bits !== undefined && Number(bits) === 0) throw new Error('MAIL_TRUSTED_PROXIES must not use a /0 range: it would trust every address.');
     if (bits === undefined) list.addAddress(address, 'ipv' + family); else list.addSubnet(address, Number(bits), 'ipv' + family);
   }
   return list;
