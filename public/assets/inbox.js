@@ -84,10 +84,16 @@ async function signOut() {
   login('You’re signed out of the inbox. Your organization account may still be signed in.');
 }
 
+// Only DMARC ties a pass to the From domain. SPF and DKIM can pass for any domain the sender controls, so their pass is not green.
+const checkTitles = {
+  spf: 'SPF checks the envelope sender domain, which can differ from the From address',
+  dkim: 'DKIM checks the signing domain, which can differ from the From address',
+  dmarc: 'DMARC passes only when SPF or DKIM passed for the From address domain',
+};
 function authBadges(auth) {
   return ['spf', 'dkim', 'dmarc'].map((k) => {
     const v = auth && auth[k];
-    return el('span', { className: 'badge ' + (v === 'pass' ? 'good' : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: 'Whether the sender’s domain vouches for this message' });
+    return el('span', { className: 'badge ' + (v === 'pass' ? (k === 'dmarc' ? 'good' : '') : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: checkTitles[k] });
   });
 }
 

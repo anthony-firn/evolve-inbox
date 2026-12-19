@@ -64,7 +64,7 @@ What it does not do by default: the hook is authenticated by a secret in its URL
 
 - Receives mail for individual aliases or a whole domain through Forward Email webhooks.
 - Shows HTML mail in a sandboxed frame, with a plain-text view and downloadable attachments.
-- Displays the SPF, DKIM and DMARC results reported by the forwarding provider.
+- Displays the SPF, DKIM and DMARC results reported by the forwarding provider. Only a DMARC pass is green: SPF and DKIM can pass for a domain other than the From address.
 - Uses a responsive reader with light and dark themes, refresh and message deletion.
 - Searches subjects, senders, recipients and previews, with a filter for attachments.
 - Generates private setup files and checks DNS, API authentication and deployed storage.
