@@ -8,7 +8,7 @@ Blobs stores a message and an inbox index as separate objects. Conditional write
 
 PostgreSQL stores the complete parsed message and the fields used by the listing in one row. A single INSERT commits both. The listing is an ordered SELECT, not a second mutable index document. The primary key is the parser's existing delivery ID; `ON CONFLICT DO NOTHING` preserves the original message and receipt time on retries. Deletion removes the row, including its listing fields.
 
-This is a small-inbox design: attachments remain base64 in JSONB, with the same 5 MB parsed-webhook limit. It is not a large-attachment object store. The reader still lists the newest 2,000 rows; backup export includes every retained row. There is no retention job.
+This is a small-inbox design: attachments remain base64 in JSONB, with the same 5 MB parsed-webhook limit. It is not a large-attachment object store. The reader still lists the newest 2,000 rows; backup export includes every retained row. There is no retention job. PostgreSQL text and JSONB cannot hold U+0000, and JSONB refuses unpaired surrogates; a sender can put either in an encoded header. This adapter stores U+FFFD in their place, so such a message is stored instead of being refused on every provider retry. The Blobs store keeps the original characters.
 
 ## Run
 
@@ -48,6 +48,6 @@ npm run typecheck
 npm run test:postgres
 ```
 
-`test:postgres` requires `TEST_DATABASE_URL` for a disposable database with schema-creation rights. Each run creates and removes its own random schema. The suite performs real concurrent inserts, duplicate delivery, SQL-error rollback, backend termination before commit, stale authentication-release rejection, HTTP-handler receive/read/delete, and export/restore beyond the reader limit. CI runs it against PostgreSQL 17. There are no real messages or production credentials in the fixtures.
+`test:postgres` requires `TEST_DATABASE_URL` for a disposable database with schema-creation rights. Each run creates and removes its own random schema. The suite performs real concurrent inserts, duplicate delivery, NUL and unpaired-surrogate content, SQL-error rollback, backend termination before commit, stale authentication-release rejection, HTTP-handler receive/read/delete, and export/restore beyond the reader limit. CI runs it against PostgreSQL 17. There are no real messages or production credentials in the fixtures.
 
 No guaranteed uptime, throughput or production PostgreSQL experience is implied by these tests. HA, failover, managed backup restoration, larger mailbox load and cross-provider cutover have not been exercised. A provider retry after deleting a message can reinsert it, and messages without a Message-ID still cannot be reliably deduplicated. The single-password owner model and lack of a second factor remain unchanged.

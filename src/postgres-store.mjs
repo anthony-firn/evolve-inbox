@@ -13,8 +13,12 @@ function values(item) {
     throw new TypeError('Invalid stored message');
   }
   const m = metadata(item);
-  return [m.id, m.receivedAt, m.from, m.to, m.subject, m.preview, m.attachments, JSON.stringify(m.auth), JSON.stringify(item)];
+  return [m.id, m.receivedAt, m.from, m.to, m.subject, m.preview, m.attachments, jsonb(m.auth), jsonb(item)];
 }
+
+// jsonb refuses U+0000 and unpaired surrogates, which a sender can put in an encoded header. Store U+FFFD instead,
+// so a provider retry is not refused forever. The listing columns are already single clean lines (metadata).
+const jsonb = (value) => JSON.stringify(value, (key, v) => typeof v === 'string' ? v.replaceAll('\0', '\ufffd').toWellFormed() : v);
 
 async function transaction(pool, run) {
   const client = await pool.connect();
