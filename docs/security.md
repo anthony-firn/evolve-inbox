@@ -17,7 +17,7 @@ flowchart LR
 
 ## Trust boundaries
 
-- Forward Email authenticates to the inbound endpoint with `MAIL_HOOK_SECRET`. SPF, DKIM and DMARC badges display the provider's reported results; they are not independently verified here.
+- Forward Email authenticates to the inbound endpoint with `MAIL_HOOK_SECRET`. SPF, DKIM and DMARC badges display the provider's reported results; they are not independently verified here. With `MAIL_HOOK_SIGNING_KEY` set, each delivery must also carry Forward Email's HMAC-SHA256 signature of its body, so the URL alone cannot add mail or forge those results. The signature has no timestamp: a captured delivery can be posted again, and comes back if it was deleted.
 - The owner authenticates to the reader API with a separate `MAIL_PASSWORD`. Keep both random and private. Passwords are stored in server environment settings and in the owner's tab session storage, not in the static demo.
 - Only Netlify's handler `context.ip` selects the authentication bucket. User-supplied forwarding headers are ignored. Another adapter must supply a trusted context; requests without it share the fallback bucket.
 - Message bodies, subjects and attachments are untrusted. List entries keep at most 200 characters of the sender, recipients and subject, so huge headers cannot inflate the inbox list. HTML opens in a sandbox with remote images and scripts blocked. The reader's policy allows only its own script (by hash). Attachments are always handed to the browser as `application/octet-stream`, so they download rather than render in the inbox origin, even if opened in a new tab. Attachments are not scanned for malware.

@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { same } from './security.mjs';
 
 export const MAX_WEBHOOK_BYTES = 5_000_000;
 
@@ -23,8 +24,9 @@ const result = (check) => {
   return typeof value === 'string' ? value.slice(0, 32) : undefined;
 };
 
-/** Bound the actual streamed body, including requests without Content-Length. */
-export async function readIncoming(req) {
+/** Bound the actual streamed body, including requests without Content-Length. With a signing key, the body must
+ * carry Forward Email's X-Webhook-Signature: the hex HMAC-SHA256 of these exact bytes. */
+export async function readIncoming(req, signingKey = '') {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type') || '')) throw new InvalidMail('Use application/json with parsed email content.', 415);
   if (Number(req.headers.get('content-length')) > MAX_WEBHOOK_BYTES) throw new InvalidMail('Message exceeds the 5 MB webhook limit.', 413);
   const reader = req.body?.getReader();
@@ -41,8 +43,13 @@ export async function readIncoming(req) {
     }
     chunks.push(value);
   }
+  const body = Buffer.concat(chunks);
+  // 401 rather than 403 or 404: Forward Email retries it, so a key mix-up delays mail instead of bouncing it.
+  if (signingKey && !same((req.headers.get('x-webhook-signature') ?? '').trim().toLowerCase(), createHmac('sha256', signingKey).update(body).digest('hex'))) {
+    throw new InvalidMail('Webhook signature does not match.', 401);
+  }
   let msg;
-  try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  try { msg = JSON.parse(body.toString('utf8')); }
   catch { throw new InvalidMail('Invalid JSON. Send parsed email with raw=false.'); }
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) throw new InvalidMail('A parsed email object is required.');
   if (msg.recipients != null && (!Array.isArray(msg.recipients) || msg.recipients.some((v) => typeof v !== 'string'))) throw new InvalidMail('Recipients must be an array of email addresses.');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { createInbox, renderPage } from '../src/inbox.mjs';
 
@@ -224,6 +224,21 @@ test('huge sender headers stay out of the inbox list; the message still opens an
   assert.equal(message.to, huge);
   assert.equal((await request('/api/messages/' + listing[0].id, { method: 'DELETE' })).status, 200);
   assert.equal((await (await request('/api/messages')).json()).length, 2);
+});
+
+test('with MAIL_HOOK_SIGNING_KEY set, only deliveries signed like Forward Email are stored', async () => {
+  const { handle, request, data } = fixture({ MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret', MAIL_HOOK_SIGNING_KEY: 'test-signing-key' });
+  // Forward Email sends X-Webhook-Signature: the hex HMAC-SHA256 of the exact JSON body, keyed with the domain's verification key.
+  const body = JSON.stringify({ messageId: '<signed@example.org>', subject: 'Se\u00f1al', dmarc: { status: { result: 'pass' } } });
+  const sign = (key, text = body) => createHmac('sha256', key).update(text).digest('hex');
+  const post = (headers) => handle(new Request('https://example.com/mail/hook/test-hook-secret', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body }));
+  for (const headers of [{}, { 'X-Webhook-Signature': sign('other-key') }, { 'X-Webhook-Signature': sign('test-signing-key', body + ' ') }, { 'X-Webhook-Signature': '' }]) {
+    // 401, not 403 or 404: Forward Email retries it, so a key mix-up delays mail instead of bouncing it.
+    assert.equal((await post(headers)).status, 401);
+  }
+  assert.equal(data.size, 0);
+  assert.equal((await post({ 'X-Webhook-Signature': sign('test-signing-key') })).status, 200);
+  assert.equal((await (await request('/api/messages')).json())[0].subject, 'Se\u00f1al');
 });
 
 test('base64 attachments and mailparser false HTML are supported', async () => {
