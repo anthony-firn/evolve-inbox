@@ -1,0 +1,512 @@
+const app = document.getElementById('app');
+const demoMessages = null;
+const mailboxLabel = "Evolve Inbox";
+const mailDomain = "";
+const signIn = {"oidc":false,"password":true};
+// remote: a reader page served apart from any inbox, which opens an inbox by address (evolve-mail/1). It keeps the
+// address for this tab and the password only in memory, and never sends cookies.
+const remote = true;
+let password = demoMessages || remote ? '' : sessionStorage.getItem('mail-password') || '';
+let apiBase = '/mail/api/';
+let nodeAddress = remote ? sessionStorage.getItem('mail-node') || '' : '';
+let features = null;
+let older = null;
+let who = null;
+let messages = [];
+let current = null;
+let query = '';
+let attachmentsOnly = false;
+let notice = '';
+let viewVersion = 0;
+let loadVersion = 0;
+let attachmentUrls = [];
+let view = 'inbox';
+let sending = null;
+let sent = [];
+let draft = null;
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); for (const k of kids) n.append(k); return n; };
+const when = (t) => new Date(t).toLocaleString();
+const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+const releaseAttachments = () => { attachmentUrls.forEach((url) => URL.revokeObjectURL(url)); attachmentUrls = []; };
+function addressesIn(value) {
+  const found = [];
+  let part = '', quoted = false, angle = false;
+  const flush = () => {
+    const inside = /<([^<>]*)>/.exec(part);
+    const token = (inside ? inside[1] : part).trim();
+    if (token) found.push(token);
+    part = '';
+  };
+  for (const c of String(value || '')) {
+    if ((c === ',' || c === ';') && !quoted && !angle) { flush(); continue; }
+    if (c === '"' && !angle) quoted = !quoted;
+    else if (c === '<' && !quoted) angle = true;
+    else if (c === '>' && !quoted) angle = false;
+    part += c;
+  }
+  flush();
+  return found;
+}
+function replyAddresses(message) {
+  const parsed = (message && message.addresses) || {};
+  return ((parsed.replyTo && parsed.replyTo.length ? parsed.replyTo : parsed.from) || []).join(', ');
+}
+const canSend = () => !!(sending && sending.enabled) && (!who || who.role === 'admin');
+const reSubject = (subject) => subject.trim().toLowerCase().startsWith('re:') ? subject.trim() : 'Re: ' + subject.trim();
+const randomKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+const leaveDraft = () => { if (draft && !confirm('Discard this draft?')) return false; draft = null; return true; };
+// Bring your own key: the Resend key lives only in this page's memory, never in browser storage, which other pages on
+// the same origin could read. Reload, Lock or Forget key drops it.
+let sendKey = '';
+function announce(message) {
+  notice = message;
+  const status = document.getElementById('mail-notice');
+  if (status) status.textContent = message;
+}
+function report(error) {
+  if (!['unauthorized', 'superseded'].includes(error.message)) announce(error.message || 'The request failed. Please retry.');
+}
+function back() {
+  viewVersion++;
+  current = null;
+  draft = null;
+  releaseAttachments();
+  document.body.classList.remove('reading');
+  render();
+}
+
+async function api(path, init = {}) {
+  if (demoMessages) {
+    if (path === 'sent') return { enabled: true, from: 'Morgan <hello@example.com>', maxRecipients: 10, items: [] };
+    if (path === 'send') return demoSend(JSON.parse(init.body));
+    if (init.method && init.method !== 'GET') throw new Error('This demonstration is read only.');
+    if (path === 'messages') return structuredClone(demoMessages.map((m) => ({ ...m, attachments: m.attachments.length })));
+    const message = demoMessages.find((m) => path === 'messages/' + m.id);
+    if (!message) throw new Error('Message not found.');
+    return structuredClone(message);
+  }
+  const requestPassword = password;
+  let res;
+  // Signed in through the identity provider, the HttpOnly session cookie authenticates instead of a password.
+  try { res = await fetch(apiBase + path, { ...init, ...(remote ? { credentials: 'omit' } : {}), headers: { ...init.headers, ...(requestPassword ? { Authorization: 'Bearer ' + requestPassword } : {}) }, signal: AbortSignal.timeout(15000) }); }
+  catch { throw new Error(remote ? 'Could not reach the inbox. Check your connection, and that the inbox lists ' + location.origin + ' in MAIL_READER_ORIGINS.' : 'Couldn’t reach the inbox. Check your connection and try again.'); }
+  if (password !== requestPassword) throw new Error('superseded');
+  if (res.status === 401) { sessionStorage.removeItem('mail-password'); password = ''; login(requestPassword ? 'That password didn’t work.' : 'Your session has ended. Sign in again.'); throw new Error('unauthorized'); }
+  let data;
+  try { data = await res.json(); } catch { throw new Error('The server returned an unexpected response. Please retry.'); }
+  if (!res.ok) throw Object.assign(new Error(data.error || 'The request failed. Please retry.'), { data });
+  return data;
+}
+const jsonPost = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+// The public demo shows the review step; Send only says that nothing was sent.
+function demoSend(body) {
+  if (!body.review) throw new Error('Nothing was sent. This demonstration never sends mail.');
+  const list = (value) => [].concat(value || []).flatMap(addressesIn);
+  const to = list(body.to);
+  if (!to.length) throw new Error('Add at least one To address.');
+  const parent = demoMessages.find((m) => m.id === body.inReplyTo);
+  return { message: { from: 'Morgan <hello@example.com>', to, cc: list(body.cc), bcc: [], subject: body.subject, text: body.text, inReplyTo: body.inReplyTo || null, replyingTo: parent ? parent.subject : '' } };
+}
+
+function login(problem) {
+  viewVersion++;
+  loadVersion++;
+  current = null;
+  messages = [];
+  query = '';
+  attachmentsOnly = false;
+  notice = '';
+  who = null;
+  view = 'inbox';
+  sending = null;
+  sent = [];
+  draft = null;
+  sendKey = '';
+  older = null;
+  releaseAttachments();
+  document.body.classList.remove('reading');
+  const input = el('input', { type: 'password', placeholder: 'Password', ariaLabel: 'Inbox password', autocomplete: 'current-password', required: true });
+  const address = el('input', { type: 'text', inputMode: 'url', placeholder: 'https://mail.example.com', ariaLabel: 'Inbox address', autocomplete: 'url', spellcheck: false, required: true, value: nodeAddress });
+  const form = el('form', { className: 'login' }, el('h1', { textContent: remote ? 'Open an inbox' : mailboxLabel + ' inbox' }),
+    ...(remote ? [address] : []),
+    ...(signIn.oidc ? [el('button', { className: 'primary', type: 'button', textContent: 'Sign in with your organization', onclick: () => location.assign('/mail/auth/login') })] : []),
+    ...(signIn.password ? [input, el('button', { className: signIn.oidc ? '' : 'primary', type: 'submit', textContent: 'Open inbox' })]
+      : signIn.oidc ? [] : [el('p', { className: 'muted', textContent: 'Sign-in is turned off for this inbox.' })]),
+    el('p', { id: 'mail-notice', className: 'muted notice', role: 'status', ariaLive: 'polite' }));
+  if (problem) form.append(el('p', { className: 'muted', textContent: problem }));
+  form.onsubmit = (e) => { e.preventDefault(); if (remote) return connect(address.value, input.value); password = input.value; sessionStorage.setItem('mail-password', password); load(); };
+  app.replaceChildren(form);
+  (remote && !address.value ? address : signIn.password ? input : form.querySelector('button'))?.focus();
+}
+
+// Open another inbox by address: ask what it speaks, then keep its address (never the password) for this tab.
+async function connect(value, secret) {
+  nodeAddress = value.trim();
+  let base;
+  try {
+    const url = new URL(/^https?:\/\//i.test(nodeAddress) ? nodeAddress : 'https://' + nodeAddress);
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('https only');
+    base = url.origin + url.pathname.replace(/\/+$/, '').replace(/\/mail$/, '') + '/mail/api/';
+  } catch { return login('Enter the inbox address, such as https://mail.example.com.'); }
+  let info = null;
+  try {
+    const res = await fetch(base + 'info', { credentials: 'omit', signal: AbortSignal.timeout(15000) });
+    // A server without discovery speaks evolve-mail/1 with no optional features.
+    info = res.status === 404 ? { api: 'evolve-mail/1', features: [] } : res.ok ? await res.json() : null;
+  } catch {}
+  if (!info) return login('Could not reach an inbox at that address.');
+  if (info.api !== 'evolve-mail/1') return login('That address does not offer the evolve-mail/1 inbox API.');
+  features = Array.isArray(info.features) ? info.features : [];
+  // Identity-provider sign-in uses a cookie, which never crosses origins: such an inbox opens only at its own /mail.
+  if (features.includes('oidc') && !features.includes('password')) return login('This inbox signs in only through its identity provider. Open it at ' + base.slice(0, -'api/'.length) + '.');
+  apiBase = base;
+  sessionStorage.setItem('mail-node', nodeAddress);
+  password = secret;
+  load();
+}
+
+async function signOut() {
+  let res = null;
+  try { res = await fetch('/mail/auth/logout', { method: 'POST', signal: AbortSignal.timeout(15000) }); } catch {}
+  if (!res || !res.ok) return announce('Couldn’t sign out. Check your connection and try again.');
+  login('You’re signed out of the inbox. Your organization account may still be signed in.');
+}
+
+// Only DMARC ties a pass to the From domain. SPF and DKIM can pass for any domain the sender controls, so their pass is not green.
+const checkTitles = {
+  spf: 'SPF checks the envelope sender domain, which can differ from the From address',
+  dkim: 'DKIM checks the signing domain, which can differ from the From address',
+  dmarc: 'DMARC passes only when SPF or DKIM passed for the From address domain',
+};
+function authBadges(auth) {
+  return ['spf', 'dkim', 'dmarc'].map((k) => {
+    const v = auth && auth[k];
+    return el('span', { className: 'badge ' + (v === 'pass' ? (k === 'dmarc' ? 'good' : '') : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: checkTitles[k] });
+  });
+}
+
+async function open(id) {
+  const version = ++viewVersion;
+  announce('');
+  releaseAttachments();
+  current = id;
+  document.body.classList.add('reading');
+  render();
+  const reader = document.querySelector('.reader');
+  reader.replaceChildren(el('button', { textContent: '← Inbox', onclick: back }), el('p', { className: 'muted', textContent: 'Loading message…' }));
+  try {
+  const m = await api('messages/' + id);
+  if (version !== viewVersion) return;
+  const body = el('div');
+  const showText = () => body.replaceChildren(el('pre', { textContent: m.text || '(no text)' }));
+  const showHtml = () => {
+    // A sandboxed frame with no scripts; it inherits this page's policy, so remote images and trackers don't load.
+    const frame = el('iframe', { sandbox: '', title: 'Message' });
+    frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:;">' + m.html;
+    body.replaceChildren(frame);
+  };
+  const toggles = el('div', { className: 'row' });
+  if (m.html) toggles.append(el('button', { textContent: 'Formatted', onclick: showHtml }), el('button', { textContent: 'Plain text', onclick: showText }));
+  const atts = el('div', { className: 'row' });
+  for (const a of m.attachments || []) {
+    const bytes = Uint8Array.from(atob(a.data || ''), (c) => c.charCodeAt(0));
+    // Never use the sender's content type: a blob: URL opened in a tab renders in this origin, so text/html or SVG
+    // from an email could run script here. Octet-stream is always downloaded; the filename keeps its extension.
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    attachmentUrls.push(url);
+    atts.append(el('a', { href: url, download: a.filename, textContent: '📎 ' + a.filename + ' (' + size(a.size || bytes.length) + ')' }));
+  }
+  reader.replaceChildren(
+    el('div', { className: 'row' },
+      el('button', { textContent: '← Inbox', onclick: back }),
+      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: replyAddresses(m), subject: reSubject(m.subject || ''), inReplyTo: m.id, replyingTo: m.subject }) }) : '',
+      who && who.role !== 'admin' ? '' : el('button', { textContent: 'Delete', disabled: !!demoMessages, title: demoMessages ? 'Read-only demonstration' : '', onclick: async (event) => {
+        if (!confirm('Delete this message?')) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await api('messages/' + id, { method: 'DELETE' });
+          if (version !== viewVersion) return;
+          messages = messages.filter((message) => message.id !== id);
+          back();
+          announce('Message deleted.');
+          await load();
+        } catch (error) { report(error); }
+        finally { button.disabled = false; }
+      } })),
+    el('h2', { textContent: m.subject }),
+    el('div', { className: 'meta' },
+      el('span', { textContent: 'From: ' + m.from }),
+      el('span', { textContent: 'To: ' + ((m.recipients && m.recipients.join(', ')) || m.to) }),
+      m.cc ? el('span', { textContent: 'Cc: ' + m.cc }) : '',
+      m.replyTo ? el('span', { textContent: 'Reply to: ' + m.replyTo }) : '',
+      el('span', { className: 'muted', textContent: when(m.receivedAt) }),
+      el('div', {}, ...authBadges(m.auth))),
+    atts, toggles, body);
+  m.html ? showHtml() : showText();
+  } catch (error) {
+    if (version !== viewVersion) return;
+    reader.replaceChildren(el('button', { textContent: '← Inbox', onclick: back }), el('p', { textContent: 'Couldn’t open this message.' }), el('button', { textContent: 'Try again', onclick: () => open(id) }));
+    report(error);
+  }
+}
+
+function renderList(list = document.querySelector('.message-list')) {
+  if (!list) return;
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (view === 'sent') return renderSent(list, terms);
+  const filtered = messages.filter((m) => (!attachmentsOnly || m.attachments > 0) && terms.every((term) => [m.subject, m.from, m.to, m.preview].join(' ').toLocaleLowerCase().includes(term)));
+  list.replaceChildren();
+  if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: messages.length ? 'No messages match your search.' : 'No mail yet. ' + (mailDomain ? 'Configure forwarding for ' + mailDomain + ', then send a message from another account.' : 'Configure your domain’s forwarding, then send a message from another account.') }));
+  for (const m of filtered) {
+    list.append(el('button', { className: 'item', onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
+      el('strong', { textContent: m.subject }),
+      el('span', { className: 'muted', textContent: m.from + ' → ' + m.to }), el('br'),
+      el('span', { className: 'muted', textContent: when(m.receivedAt) + (m.attachments ? ' · 📎' + m.attachments : '') }), el('br'),
+      el('span', { className: 'muted', textContent: m.preview })));
+  }
+  if (older) list.append(el('button', { textContent: 'Load older messages', onclick: (event) => loadOlder(event.currentTarget) }));
+  const count = document.getElementById('search-count');
+  if (count) count.textContent = filtered.length + ' of ' + messages.length + ' messages';
+}
+
+function render() {
+  const search = el('input', { type: 'search', placeholder: 'Search mail', ariaLabel: 'Search mail', value: query, oninput: (event) => { query = event.target.value; renderList(); } });
+  const filter = el('input', { type: 'checkbox', checked: attachmentsOnly, onchange: (event) => { attachmentsOnly = event.target.checked; renderList(); } });
+  const list = el('div', { className: 'list' }, el('div', { className: 'tools' }, search,
+    view === 'sent' ? el('strong', { textContent: 'Sent mail' }) : el('label', { className: 'muted' }, filter, 'Has attachments'), el('span', { id: 'search-count', className: 'muted', role: 'status', ariaLive: 'polite' })), el('div', { className: 'message-list' }));
+  const reader = document.querySelector('.reader') || el('div', { className: 'reader' });
+  if (!current) reader.replaceChildren(el('p', { className: 'muted', textContent: 'Select a message to read it.' }));
+  const header = el('header', {}, el('h1', { textContent: (demoMessages ? 'Evolve Inbox · Demo' : (remote ? new URL(apiBase).host : mailboxLabel) + ' inbox') + ' (' + messages.length + ')' }),
+    el('div', { className: 'row' }, ...(who ? [el('span', { className: 'muted', textContent: (who.name || 'Signed in') + ' · ' + who.role })] : []),
+      el('button', { textContent: 'Refresh', onclick: load }),
+      ...(canSend() ? [el('button', { textContent: 'Compose', onclick: () => compose({}) })] : []),
+      ...(sending && (sending.enabled || sent.length) ? [el('button', { textContent: view === 'sent' ? 'Inbox' : 'Sent', onclick: switchView })] : []),
+      ...(!demoMessages && (!who || who.role === 'admin') ? [el('button', { textContent: 'Setup status', onclick: async () => {
+        try { const status = await api('status'); announce(status.ready ? 'Storage is available and an independent webhook secret is configured. ' + status.messageCount + ' messages listed. Send a real message to confirm delivery.' : 'Set MAIL_HOOK_SECRET to a different secret from MAIL_PASSWORD in Netlify, then redeploy.'); }
+        catch (error) { report(error); }
+      } })] : []),
+      who ? el('button', { textContent: 'Sign out', onclick: signOut })
+        : el('button', { textContent: demoMessages ? 'Read-only demo' : 'Lock', disabled: !!demoMessages, onclick: () => { sessionStorage.removeItem('mail-password'); password = ''; login(); } })));
+  app.replaceChildren(header, ...(demoMessages ? [el('p', { className: 'demo-notice', textContent: 'Fictional messages for this public demo. No connection to the EvolveTech mailbox.' })] : []), el('p', { id: 'mail-notice', className: 'notice muted', role: 'status', ariaLive: 'polite', textContent: notice }), el('div', { className: 'layout' }, list, reader));
+  renderList();
+}
+
+async function loadSent() {
+  try {
+    const next = await api('sent');
+    if (!next || !Array.isArray(next.items)) throw new Error('The server returned an unexpected sent list. Please retry.');
+    sending = next;
+    sent = next.items;
+  } catch (error) { if (view === 'sent') report(error); }
+}
+
+function switchView() {
+  if (!leaveDraft()) return;
+  view = view === 'sent' ? 'inbox' : 'sent';
+  query = '';
+  back();
+  if (view === 'sent') loadSent().then(render);
+}
+
+const statusLabels = { sent: 'Sent', pending: 'Pending', unknown: 'Not confirmed', failed: 'Failed' };
+function statusBadge(m) {
+  return el('span', { className: 'badge ' + (m.status === 'sent' ? 'good' : m.status === 'failed' ? 'bad' : ''),
+    textContent: (statusLabels[m.status] || 'Not confirmed') + (m.deliveredMessageId ? ', copy received' : '') });
+}
+
+function renderSent(list, terms) {
+  const filtered = sent.filter((m) => terms.every((term) => [m.subject, m.to.join(' '), (m.cc || []).join(' '), m.status].join(' ').toLocaleLowerCase().includes(term)));
+  list.replaceChildren();
+  if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: sent.length ? 'No sent mail matches your search.' : 'Nothing sent yet.' }));
+  for (const m of filtered) {
+    list.append(el('button', { className: 'item', onclick: () => leaveDraft() && openSent(m.id), ariaCurrent: String(m.id === current) },
+      el('strong', { textContent: m.subject }),
+      el('span', { className: 'muted', textContent: 'To: ' + m.to.concat(m.cc || []).join(', ') }), el('br'),
+      el('span', { className: 'muted', textContent: when(m.createdAt) + ' ' }), statusBadge(m)));
+  }
+  const count = document.getElementById('search-count');
+  if (count) count.textContent = filtered.length + ' of ' + sent.length + ' sent';
+}
+
+async function openSent(id) {
+  const version = ++viewVersion;
+  announce('');
+  releaseAttachments();
+  current = id;
+  document.body.classList.add('reading');
+  render();
+  const reader = document.querySelector('.reader');
+  const toList = () => el('button', { textContent: 'Back to sent', onclick: back });
+  reader.replaceChildren(toList(), el('p', { className: 'muted', textContent: 'Loading message...' }));
+  try {
+    const m = await api('sent/' + id);
+    if (version !== viewVersion) return;
+    const names = (list) => (list || []).join(', ');
+    reader.replaceChildren(
+      el('div', { className: 'row' }, toList(), canSend() ? el('button', { textContent: 'Follow up', onclick: () => compose({ to: names(m.to), cc: names(m.cc),
+        subject: reSubject(m.subject), inReplyTo: m.id, replyingTo: m.subject }) }) : ''),
+      el('h2', { textContent: m.subject }),
+      el('div', { className: 'meta' },
+        el('span', { textContent: 'From: ' + m.from }),
+        el('span', { textContent: 'To: ' + names(m.to) }),
+        m.cc && m.cc.length ? el('span', { textContent: 'Cc: ' + names(m.cc) }) : '',
+        m.bcc && m.bcc.length ? el('span', { textContent: 'Bcc: ' + names(m.bcc) }) : '',
+        el('span', { className: 'muted', textContent: when(m.createdAt) + (m.provider ? ' via ' + m.provider : '') + (m.providerId ? ' (' + m.providerId + ')' : '') }),
+        el('div', {}, statusBadge(m)),
+        m.error ? el('span', { textContent: 'Error: ' + m.error }) : '',
+        el('span', { className: 'muted', textContent: 'Message-ID: ' + m.messageId }),
+        el('span', { className: 'muted', textContent: 'Delivered Message-ID: ' + (m.deliveredMessageId || 'not known yet') })),
+      el('pre', { textContent: m.text || '' }));
+  } catch (error) {
+    if (version !== viewVersion) return;
+    reader.replaceChildren(toList(), el('p', { textContent: 'This sent message could not be opened.' }), el('button', { textContent: 'Try again', onclick: () => openSent(id) }));
+    report(error);
+  }
+}
+
+function compose(fields) {
+  if (!leaveDraft()) return;
+  viewVersion++;
+  releaseAttachments();
+  announce('');
+  draft = Object.assign({ to: '', cc: '', subject: '', text: '', inReplyTo: null, replyingTo: '' }, fields);
+  current = 'compose';
+  document.body.classList.add('reading');
+  render();
+  showDraft();
+}
+
+function showDraft() {
+  const reader = document.querySelector('.reader');
+  const field = (label, input) => el('label', { className: 'field' }, el('span', { textContent: label }), input);
+  const to = el('input', { value: draft.to, autocomplete: 'off', spellcheck: false });
+  const cc = el('input', { value: draft.cc, autocomplete: 'off', spellcheck: false });
+  const subject = el('input', { value: draft.subject, maxLength: 300 });
+  const text = el('textarea', { value: draft.text, rows: 14 });
+  const submit = el('button', { className: 'primary', type: 'submit', textContent: 'Review' });
+  const form = el('form', { className: 'compose' },
+    el('div', { className: 'row' }, el('button', { type: 'button', textContent: 'Cancel', onclick: back })),
+    el('h2', { textContent: draft.inReplyTo ? 'Reply' : 'New message' }),
+    draft.replyingTo ? el('p', { className: 'muted', textContent: 'Replying to: ' + draft.replyingTo }) : '',
+    el('p', { className: 'muted', textContent: 'From: ' + sending.from + '. Plain text only. Separate addresses with commas, up to ' + sending.maxRecipients + ' in To and Cc together.' }),
+    field('To', to), field('Cc', cc), field('Subject', subject), field('Message', text), el('div', { className: 'row' }, submit));
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    Object.assign(draft, { to: to.value, cc: cc.value, subject: subject.value, text: text.value });
+    const version = viewVersion;
+    submit.disabled = true;
+    try {
+      const result = await jsonPost('send', { review: true, to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, inReplyTo: draft.inReplyTo });
+      if (version === viewVersion && draft) review(result.message);
+    } catch (error) { report(error); }
+    finally { submit.disabled = false; }
+  };
+  reader.replaceChildren(form);
+  (draft.to ? text : to).focus();
+}
+
+// Step two shows exactly what the server will send. One key per reviewed message: repeating Send after an error the
+// server may not have seen returns the first result instead of sending twice.
+function review(message) {
+  let key = randomKey();
+  const reader = document.querySelector('.reader');
+  const heading = el('h2', { textContent: 'Review before sending', tabIndex: -1 });
+  const keyInput = el('input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 're_...' });
+  const keyArea = el('div', { className: 'compose' });
+  const showKey = () => {
+    if (demoMessages) return keyArea.replaceChildren(el('p', { className: 'muted', textContent: 'This is a demonstration: Send never sends anything.' }));
+    keyArea.replaceChildren(...(sendKey ? [el('p', { className: 'row muted' }, 'Sending with the Resend key you entered. It is kept only while this page is open.',
+      el('button', { type: 'button', textContent: 'Forget key', onclick: () => { sendKey = ''; showKey(); announce('The Resend key was removed from this page.'); } }))]
+      : [el('label', { className: 'field' }, el('span', { textContent: 'Your Resend API key' }), keyInput),
+        el('p', { className: 'muted' }, 'Send with your own Resend account. Create a sending-only key for your domain at ',
+          el('a', { href: 'https://resend.com/api-keys', target: '_blank', rel: 'noopener noreferrer', textContent: 'resend.com/api-keys' }),
+          '. The key is kept only while this page is open. It goes to your inbox server with each send and is never stored there.')]));
+  };
+  const edit = el('button', { textContent: 'Edit', onclick: showDraft });
+  const sendButton = el('button', { className: 'primary', textContent: 'Send', onclick: async () => {
+    const credential = demoMessages ? '' : sendKey || keyInput.value.trim();
+    if (!demoMessages && !/^re_[A-Za-z0-9_-]{8,250}$/.test(credential)) {
+      sendKey = '';
+      showKey();
+      announce('Paste your Resend API key. It starts with re_.');
+      return keyInput.focus();
+    }
+    sendButton.disabled = edit.disabled = true;
+    try {
+      const result = await jsonPost('send', { key, credentials: { resend: credential }, to: message.to, cc: message.cc, subject: message.subject, text: message.text, inReplyTo: message.inReplyTo });
+      // Still being sent, or its result was not saved: stay here, so Send asks again with the same key.
+      if (result.record.status === 'pending') return announce(result.notice);
+      sendKey = credential;
+      draft = null;
+      view = 'sent';
+      await loadSent();
+      await openSent(result.record.id);
+      announce(result.notice || (result.duplicate ? 'This message was already sent.' : 'Sent.'));
+    } catch (error) {
+      // The provider refused it and that is recorded, so nothing was sent: a corrected attempt gets a new key. After any
+      // other error the key stays, so sending again returns or completes the first attempt.
+      if (error.data && error.data.record && error.data.record.status === 'failed') key = randomKey();
+      report(error);
+    } finally { sendButton.disabled = edit.disabled = false; }
+  } });
+  reader.replaceChildren(heading,
+    el('div', { className: 'meta' },
+      el('span', { textContent: 'From: ' + message.from }),
+      el('span', { textContent: 'To: ' + message.to.join(', ') }),
+      el('span', { textContent: 'Cc: ' + (message.cc.join(', ') || 'none') }),
+      message.bcc.length ? el('span', { className: 'muted', textContent: 'Bcc: ' + message.bcc.join(', ') + ' (your own copy, which records the delivered Message-ID)' }) : '',
+      el('span', { textContent: 'Subject: ' + message.subject }),
+      message.replyingTo ? el('span', { className: 'muted', textContent: 'In reply to: ' + message.replyingTo }) : ''),
+    el('pre', { textContent: message.text }), keyArea, el('div', { className: 'row' }, sendButton, edit));
+  showKey();
+  heading.focus();
+}
+
+async function load() {
+  if (!password && !who && !demoMessages) return login();
+  const version = ++loadVersion;
+  try {
+    // With cursor paging, a refresh keeps as many messages as are shown, up to 500.
+    const paged = !!(features && features.includes('cursor'));
+    const next = await api(paged ? 'messages?limit=' + Math.min(500, Math.max(100, messages.length)) : 'messages');
+    if (version !== loadVersion) return;
+    const list = paged ? next && next.messages : next;
+    if (!Array.isArray(list)) throw new Error('The server returned an unexpected inbox list. Please retry.');
+    messages = list;
+    older = paged ? next.next || null : null;
+    if (sending === null || view === 'sent') await loadSent();
+    if (version !== loadVersion) return;
+    if (current && current !== 'compose' && !(view === 'sent' ? sent : messages).some((m) => m.id === current)) back();
+    render();
+    if (demoMessages && !current && messages.length) await open(messages[0].id);
+  } catch (error) { if (version === loadVersion) report(error); }
+}
+
+async function loadOlder(button) {
+  button.disabled = true;
+  try {
+    const next = await api('messages?limit=100&before=' + encodeURIComponent(older));
+    const known = new Set(messages.map((m) => m.id));
+    messages = messages.concat(next.messages.filter((m) => !known.has(m.id)));
+    older = next.next || null;
+    render();
+  } catch (error) { button.disabled = false; report(error); }
+}
+
+async function start() {
+  const outcome = new URLSearchParams(location.search).get('signin');
+  if (outcome) history.replaceState(null, '', location.pathname);
+  if (signIn.oidc && !password && !demoMessages) {
+    try {
+      const res = await fetch('/mail/api/session', { signal: AbortSignal.timeout(15000) });
+      if (res.ok) who = await res.json();
+    } catch {}
+  }
+  if (!who && outcome === 'denied') return login('Your account isn’t in a group that can open this inbox. Ask an inbox administrator for access.');
+  if (!who && outcome === 'failed') return login('Sign-in didn’t complete. Please try again.');
+  load();
+}
+start();
+setInterval(() => { if ((password || who) && !current) load(); }, 30000);

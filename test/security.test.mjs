@@ -87,6 +87,7 @@ test('authentication fails closed on missing versions, unconfirmed writes and st
     const handle = createInbox({ store: () => broken, setting: (name) => secrets[name] || '', audit: () => {} });
     const response = await handle(request(secrets.MAIL_PASSWORD), ip);
     assert.equal(response.status, 503);
+    assert.equal(response.headers.get('Retry-After'), '5');
     assert.doesNotMatch(await response.text(), /secret backend/);
   }
 });

@@ -1,4 +1,4 @@
-import { same, credential, reserveAuthentication, auditEvent, json, noStore } from './security.mjs';
+import { same, credential, reserveAuthentication, auditEvent, json, noStore, ownOrigin, readerOrigins } from './security.mjs';
 // Evolve Inbox: receive Forward Email webhooks, store messages in Netlify Blobs, and read them at /mail.
 // Server-only settings: MAIL_HOOK_SECRET and MAIL_PASSWORD; optional MAIL_HOOK_SIGNING_KEY, MAIL_OIDC_* (docs/auth-oidc.md)
 // and MAIL_SEND_* for sending with the sender's own provider key (src/outgoing.mjs).
@@ -8,7 +8,10 @@ import { getStore } from '@netlify/blobs';
 import { InvalidMail, readIncoming } from './incoming.mjs';
 import { metadata, updateIndex, writeJSON } from './mail-store.mjs';
 import { createOidc } from './oidc.mjs';
-import { addressesIn, createSender, replyAddresses } from './outgoing.mjs';
+import { addressesIn, createSender, replyAddresses, sendSettings } from './outgoing.mjs';
+
+/** The reader contract this server implements (docs/evolve-mail-1.md), and its own release. */
+export const API = 'evolve-mail/1', VERSION = '0.4.0';
 
 // Least privilege per API route. The shared password and IdP admins hold 'admin', which includes 'reader'.
 const FIXED_ROUTES = { '/mail/api/messages': 'messages', '/mail/api/status': 'status', '/mail/api/session': 'session', '/mail/api/sent': 'sent', '/mail/api/send': 'send' };
@@ -51,7 +54,7 @@ export function createInbox({
     return new Response('ok', { headers: noStore });
   }
 
-  return async (req, context = {}) => {
+  const handle = async (req, context = {}) => {
     const record = (event, surface, details) => auditEvent(audit, event, surface, now(), details);
     const { pathname } = new URL(req.url);
     // Only "on" (the default when unset) keeps the shared password; any other value turns it off.
@@ -100,6 +103,13 @@ export function createInbox({
       });
     }
 
+    // Discovery for readers on any origin: what this server speaks and which optional parts are on. No mail, no settings.
+    if (pathname === '/mail/api/info' && req.method === 'GET') {
+      const send = sendSettings(setting);
+      return json({ api: API, software: 'evolve-inbox', version: VERSION, features: [
+        'cursor', 'sent', ...(send && !send.invalid ? ['send'] : []), ...(oidc.enabled() ? ['oidc'] : []), ...(passwordLogin ? ['password'] : [])] });
+    }
+
     if (pathname.startsWith('/mail/api/')) {
       const password = setting('MAIL_PASSWORD');
       let principal = { method: 'password', role: 'admin' };
@@ -122,7 +132,7 @@ export function createInbox({
         if (accepted === 'previous') record('previous_credential_used', 'reader');
       } catch {
         record('storage_unavailable', 'reader');
-        return json({ error: 'Authentication storage is unavailable. Please retry.' }, 503);
+        return json({ error: 'Authentication storage is unavailable. Please retry.' }, 503, { 'Retry-After': '5' });
       }
       const one = /^\/mail\/api\/messages\/([a-z0-9-]{10,40})$/.exec(pathname);
       const sentOne = /^\/mail\/api\/sent\/(sent-[0-9a-f]{24})$/.exec(pathname);
@@ -135,7 +145,11 @@ export function createInbox({
       try {
         const s = store();
         if (route === 'GET session') return json(principal);
-        if (route === 'GET messages') return json((await s.get('index', { type: 'json' })) ?? []);
+        if (route === 'GET messages') {
+          const index = (await s.get('index', { type: 'json' })) ?? [];
+          const query = new URL(req.url).searchParams;
+          return json(query.has('before') || query.has('limit') ? page(index, query.get('before'), query.get('limit')) : index);
+        }
         if (route === 'GET status') {
           const index = (await s.get('index', { type: 'json' })) ?? [];
           const inboundConfigured = !!setting('MAIL_HOOK_SECRET') && !same(password, setting('MAIL_HOOK_SECRET'));
@@ -164,12 +178,56 @@ export function createInbox({
       } catch (error) {
         if (error instanceof InvalidMail) return json({ error: error.message }, error.status);
         record('storage_unavailable', 'reader');
-        return json({ error: 'Mailbox storage is unavailable. Please retry.' }, 503);
+        return json({ error: 'Mailbox storage is unavailable. Please retry.' }, 503, { 'Retry-After': '5' });
       }
     }
     return new Response('not found', { status: 404 });
   };
 
+  // Reader pages on origins the owner listed in MAIL_READER_ORIGINS may call the API. They sign in with the password in
+  // each request: answers never allow credentials, and a request from such a page without an Authorization header is
+  // refused before any cookie is read. Requests from other origins are handled exactly as before, with no CORS headers.
+  return async (req, context = {}) => {
+    const origin = req.headers.get('origin');
+    const path = new URL(req.url).pathname;
+    if (!origin || !path.startsWith('/mail/api/') || ownOrigin(req, origin, setting)) return handle(req, context);
+    const readers = readerOrigins(setting('MAIL_READER_ORIGINS'));
+    if (!readers) console.error('MAIL_READER_ORIGINS must list exact https origins, such as https://reader.example.com; readers on other origins are off until it does.');
+    const listed = !!readers?.includes(origin);
+    // Discovery is public, so a reader can tell an inbox that does not list its origin from one it cannot reach.
+    if (path === '/mail/api/info' && req.method === 'GET') return cors(await handle(req, context), listed ? origin : '*');
+    if (!listed) return handle(req, context);
+    if (req.method === 'OPTIONS') return cors(new Response(null, { status: 204, headers: noStore }), origin, PREFLIGHT);
+    if (!req.headers.has('authorization')) return cors(json({ error: 'unauthorized' }, 401), origin);
+    return cors(await handle(req, context), origin);
+  };
+}
+
+const PREFLIGHT = { 'Access-Control-Allow-Methods': 'GET, POST, DELETE', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' };
+function cors(response, origin, extra = {}) {
+  const headers = new Headers(response.headers);
+  headers.set('Access-Control-Allow-Origin', origin);
+  headers.append('Vary', 'Origin');
+  headers.set('Access-Control-Expose-Headers', 'Retry-After');
+  for (const [name, value] of Object.entries(extra)) headers.set(name, value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+// Cursor paging (feature "cursor"). A cursor names the last message of a page by time and ID, so a message deleted
+// between pages skips nothing. The order is fixed here, newest first, whatever order the store returns.
+const newest = (a, b) => b.receivedAt - a.receivedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+function page(index, before, limit) {
+  const size = limit === null ? 100 : /^\d{1,3}$/.test(limit) && Number(limit) >= 1 && Number(limit) <= 500 ? Number(limit) : 0;
+  if (!size) throw new InvalidMail('limit must be a whole number from 1 to 500.');
+  let rest = [...index].sort(newest);
+  if (before !== null) {
+    const cursor = /^(\d{1,16})\.([a-z0-9-]{1,64})$/.exec(before);
+    if (!cursor) throw new InvalidMail('before must be the next value from a previous page.');
+    const last = { receivedAt: Number(cursor[1]), id: cursor[2] };
+    rest = rest.filter((m) => newest(last, m) < 0);
+  }
+  const messages = rest.slice(0, size);
+  return { messages, next: rest.length > size ? messages.at(-1).receivedAt + '.' + messages.at(-1).id : null };
 }
 
 // Optional flood cap: once the list holds this many messages, new mail gets a 507, which Forward Email defers (421).
@@ -181,7 +239,7 @@ function messageCap(value) {
 }
 
 /** The live inbox and the static demonstration share the same reader UI. */
-export function renderPage({ label = 'Evolve Inbox', domain = '', demoMessages = null, signIn = { oidc: false, password: true } } = {}) {
+export function renderPage({ label = 'Evolve Inbox', domain = '', demoMessages = null, signIn = { oidc: false, password: true }, remote = false } = {}) {
   const safeLabel = String(label).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const asScript = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
   return `<!doctype html>
@@ -240,7 +298,14 @@ const demoMessages = ${asScript(demoMessages)};
 const mailboxLabel = ${asScript(label)};
 const mailDomain = ${asScript(domain)};
 const signIn = ${asScript(signIn)};
-let password = demoMessages ? '' : sessionStorage.getItem('mail-password') || '';
+// remote: a reader page served apart from any inbox, which opens an inbox by address (evolve-mail/1). It keeps the
+// address for this tab and the password only in memory, and never sends cookies.
+const remote = ${asScript(remote)};
+let password = demoMessages || remote ? '' : sessionStorage.getItem('mail-password') || '';
+let apiBase = '/mail/api/';
+let nodeAddress = remote ? sessionStorage.getItem('mail-node') || '' : '';
+let features = null;
+let older = null;
 let who = null;
 let messages = [];
 let current = null;
@@ -297,8 +362,8 @@ async function api(path, init = {}) {
   const requestPassword = password;
   let res;
   // Signed in through the identity provider, the HttpOnly session cookie authenticates instead of a password.
-  try { res = await fetch('/mail/api/' + path, { ...init, headers: { ...init.headers, ...(requestPassword ? { Authorization: 'Bearer ' + requestPassword } : {}) }, signal: AbortSignal.timeout(15000) }); }
-  catch { throw new Error('Couldn’t reach the inbox. Check your connection and try again.'); }
+  try { res = await fetch(apiBase + path, { ...init, ...(remote ? { credentials: 'omit' } : {}), headers: { ...init.headers, ...(requestPassword ? { Authorization: 'Bearer ' + requestPassword } : {}) }, signal: AbortSignal.timeout(15000) }); }
+  catch { throw new Error(remote ? 'Could not reach the inbox. Check your connection, and that the inbox lists ' + location.origin + ' in MAIL_READER_ORIGINS.' : 'Couldn’t reach the inbox. Check your connection and try again.'); }
   if (password !== requestPassword) throw new Error('superseded');
   if (res.status === 401) { sessionStorage.removeItem('mail-password'); password = ''; login(requestPassword ? 'That password didn’t work.' : 'Your session has ended. Sign in again.'); throw new Error('unauthorized'); }
   let data;
@@ -332,18 +397,47 @@ function login(problem) {
   sent = [];
   draft = null;
   sendKey = '';
+  older = null;
   releaseAttachments();
   document.body.classList.remove('reading');
   const input = el('input', { type: 'password', placeholder: 'Password', ariaLabel: 'Inbox password', autocomplete: 'current-password', required: true });
-  const form = el('form', { className: 'login' }, el('h1', { textContent: mailboxLabel + ' inbox' }),
+  const address = el('input', { type: 'text', inputMode: 'url', placeholder: 'https://mail.example.com', ariaLabel: 'Inbox address', autocomplete: 'url', spellcheck: false, required: true, value: nodeAddress });
+  const form = el('form', { className: 'login' }, el('h1', { textContent: remote ? 'Open an inbox' : mailboxLabel + ' inbox' }),
+    ...(remote ? [address] : []),
     ...(signIn.oidc ? [el('button', { className: 'primary', type: 'button', textContent: 'Sign in with your organization', onclick: () => location.assign('/mail/auth/login') })] : []),
     ...(signIn.password ? [input, el('button', { className: signIn.oidc ? '' : 'primary', type: 'submit', textContent: 'Open inbox' })]
       : signIn.oidc ? [] : [el('p', { className: 'muted', textContent: 'Sign-in is turned off for this inbox.' })]),
     el('p', { id: 'mail-notice', className: 'muted notice', role: 'status', ariaLive: 'polite' }));
   if (problem) form.append(el('p', { className: 'muted', textContent: problem }));
-  form.onsubmit = (e) => { e.preventDefault(); password = input.value; sessionStorage.setItem('mail-password', password); load(); };
+  form.onsubmit = (e) => { e.preventDefault(); if (remote) return connect(address.value, input.value); password = input.value; sessionStorage.setItem('mail-password', password); load(); };
   app.replaceChildren(form);
-  (signIn.password ? input : form.querySelector('button'))?.focus();
+  (remote && !address.value ? address : signIn.password ? input : form.querySelector('button'))?.focus();
+}
+
+// Open another inbox by address: ask what it speaks, then keep its address (never the password) for this tab.
+async function connect(value, secret) {
+  nodeAddress = value.trim();
+  let base;
+  try {
+    const url = new URL(/^https?:\\/\\//i.test(nodeAddress) ? nodeAddress : 'https://' + nodeAddress);
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('https only');
+    base = url.origin + url.pathname.replace(/\\/+$/, '').replace(/\\/mail$/, '') + '/mail/api/';
+  } catch { return login('Enter the inbox address, such as https://mail.example.com.'); }
+  let info = null;
+  try {
+    const res = await fetch(base + 'info', { credentials: 'omit', signal: AbortSignal.timeout(15000) });
+    // A server without discovery speaks evolve-mail/1 with no optional features.
+    info = res.status === 404 ? { api: 'evolve-mail/1', features: [] } : res.ok ? await res.json() : null;
+  } catch {}
+  if (!info) return login('Could not reach an inbox at that address.');
+  if (info.api !== 'evolve-mail/1') return login('That address does not offer the evolve-mail/1 inbox API.');
+  features = Array.isArray(info.features) ? info.features : [];
+  // Identity-provider sign-in uses a cookie, which never crosses origins: such an inbox opens only at its own /mail.
+  if (features.includes('oidc') && !features.includes('password')) return login('This inbox signs in only through its identity provider. Open it at ' + base.slice(0, -'api/'.length) + '.');
+  apiBase = base;
+  sessionStorage.setItem('mail-node', nodeAddress);
+  password = secret;
+  load();
 }
 
 async function signOut() {
@@ -446,6 +540,7 @@ function renderList(list = document.querySelector('.message-list')) {
       el('span', { className: 'muted', textContent: when(m.receivedAt) + (m.attachments ? ' · 📎' + m.attachments : '') }), el('br'),
       el('span', { className: 'muted', textContent: m.preview })));
   }
+  if (older) list.append(el('button', { textContent: 'Load older messages', onclick: (event) => loadOlder(event.currentTarget) }));
   const count = document.getElementById('search-count');
   if (count) count.textContent = filtered.length + ' of ' + messages.length + ' messages';
 }
@@ -457,7 +552,7 @@ function render() {
     view === 'sent' ? el('strong', { textContent: 'Sent mail' }) : el('label', { className: 'muted' }, filter, 'Has attachments'), el('span', { id: 'search-count', className: 'muted', role: 'status', ariaLive: 'polite' })), el('div', { className: 'message-list' }));
   const reader = document.querySelector('.reader') || el('div', { className: 'reader' });
   if (!current) reader.replaceChildren(el('p', { className: 'muted', textContent: 'Select a message to read it.' }));
-  const header = el('header', {}, el('h1', { textContent: (demoMessages ? 'Evolve Inbox · Demo' : mailboxLabel + ' inbox') + ' (' + messages.length + ')' }),
+  const header = el('header', {}, el('h1', { textContent: (demoMessages ? 'Evolve Inbox · Demo' : (remote ? new URL(apiBase).host : mailboxLabel) + ' inbox') + ' (' + messages.length + ')' }),
     el('div', { className: 'row' }, ...(who ? [el('span', { className: 'muted', textContent: (who.name || 'Signed in') + ' · ' + who.role })] : []),
       el('button', { textContent: 'Refresh', onclick: load }),
       ...(canSend() ? [el('button', { textContent: 'Compose', onclick: () => compose({}) })] : []),
@@ -647,16 +742,31 @@ async function load() {
   if (!password && !who && !demoMessages) return login();
   const version = ++loadVersion;
   try {
-    const next = await api('messages');
+    // With cursor paging, a refresh keeps as many messages as are shown, up to 500.
+    const paged = !!(features && features.includes('cursor'));
+    const next = await api(paged ? 'messages?limit=' + Math.min(500, Math.max(100, messages.length)) : 'messages');
     if (version !== loadVersion) return;
-    if (!Array.isArray(next)) throw new Error('The server returned an unexpected inbox list. Please retry.');
-    messages = next;
+    const list = paged ? next && next.messages : next;
+    if (!Array.isArray(list)) throw new Error('The server returned an unexpected inbox list. Please retry.');
+    messages = list;
+    older = paged ? next.next || null : null;
     if (sending === null || view === 'sent') await loadSent();
     if (version !== loadVersion) return;
     if (current && current !== 'compose' && !(view === 'sent' ? sent : messages).some((m) => m.id === current)) back();
     render();
     if (demoMessages && !current && messages.length) await open(messages[0].id);
   } catch (error) { if (version === loadVersion) report(error); }
+}
+
+async function loadOlder(button) {
+  button.disabled = true;
+  try {
+    const next = await api('messages?limit=100&before=' + encodeURIComponent(older));
+    const known = new Set(messages.map((m) => m.id));
+    messages = messages.concat(next.messages.filter((m) => !known.has(m.id)));
+    older = next.next || null;
+    render();
+  } catch (error) { button.disabled = false; report(error); }
 }
 
 async function start() {

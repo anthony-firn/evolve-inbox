@@ -424,7 +424,7 @@ test('a result that could not be saved is completed by a repeat with the same ke
   };
   const key = 'unsaved-key-0123456789';
   const response = await t.send({ key, inReplyTo });
-  assert.equal(response.status, 503);
+  assert.deepEqual([response.status, response.headers.get('Retry-After')], [503, '60']);
   assert.match(response.data.error, /^The message was sent, but its record could not be saved\. Send it again in a minute/);
   assert.equal(response.data.record.status, 'pending');
   assert.deepEqual(t.events.slice(-2).map((e) => e.event), ['mail_sent', 'storage_unavailable']);

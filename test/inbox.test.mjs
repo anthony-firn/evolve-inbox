@@ -173,6 +173,7 @@ test('unconfirmed conditional writes and storage read failures return retryable 
   assert.equal((await request('/hook/test-hook-secret', { method: 'POST', body: { subject: 'Not stored' } })).status, 503);
   const response = await request('/api/messages');
   assert.equal(response.status, 503);
+  assert.equal(response.headers.get('Retry-After'), '5');
   assert.ok(!(await response.text()).includes('private storage'));
 });
 

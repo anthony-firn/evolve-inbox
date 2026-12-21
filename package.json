@@ -23,7 +23,8 @@
     "test:postgres": "node --test test/postgres.integration.mjs",
     "postgres": "node tools/postgres.mjs",
     "serve:postgres": "node tools/serve-postgres.mjs",
-    "dev:oidc": "node test/oidc-dev.mjs"
+    "dev:oidc": "node test/oidc-dev.mjs",
+    "conformance": "node --test tools/conformance.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "11.1.6",

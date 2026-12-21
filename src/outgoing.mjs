@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { InvalidMail, readBody } from './incoming.mjs';
 import { line, updateIndex, wellFormed, writeJSON } from './mail-store.mjs';
-import { json, noStore } from './security.mjs';
+import { json, noStore, ownOrigin, readerOrigins } from './security.mjs';
 
 export const MAX_RECIPIENTS = 10;
 const MAX_SEND_BYTES = 256_000, MAX_SUBJECT = 300, MAX_TEXT = 100_000, MAX_REFERENCES = 20;
@@ -137,17 +137,15 @@ export async function deliver(providers, credentials, message, idempotencyKey, f
 
 // Browsers mark cross-site requests with Sec-Fetch-Site and send Origin with every POST. A request with neither is not from a
 // web page, so it must carry the password itself: a session cookie alone never sends mail. With MAIL_SITE_URL set, only
-// that origin counts; without it, the request's own origin or Host header (which a proxy may rewrite).
+// that origin counts; without it, the request's own origin or Host header (which a proxy may rewrite). A reader page on an
+// origin the owner listed in MAIL_READER_ORIGINS may send too, with the password in the request.
 function sameOrigin(req, setting) {
+  const origin = req.headers.get('origin');
+  if (origin && (readerOrigins(setting('MAIL_READER_ORIGINS')) ?? []).includes(origin)) return req.headers.has('authorization');
   const site = req.headers.get('sec-fetch-site');
   if (site && site !== 'same-origin') return false;
-  const origin = req.headers.get('origin');
   if (!origin) return !site && req.headers.has('authorization');
-  let host = '', configured = '';
-  try { host = new URL(origin).host; } catch { return false; }
-  try { configured = new URL(setting('MAIL_SITE_URL')).origin; } catch { /* Unset: compare with the request only. */ }
-  if (configured && configured !== 'null') return origin === configured;
-  return origin === new URL(req.url).origin || host === req.headers.get('host');
+  return ownOrigin(req, origin, setting);
 }
 
 // The provider has answered but the record could not be updated. The reserved record stays pending until a repeat with the
@@ -354,7 +352,7 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
     try { saved = await finish(s, id, { ...result, updatedAt: now() }, retry); }
     catch {
       record('storage_unavailable', 'reader');
-      return json({ error: UNSAVED[result.status], record: { id, status: 'pending' } }, 503);
+      return json({ error: UNSAVED[result.status], record: { id, status: 'pending' } }, 503, { 'Retry-After': String(RETRY_AFTER_MS / 1000) });
     }
     // A repeat that reached the provider is a new answer, not a copy of a saved one.
     return outcome(saved ?? { ...(existing ?? entry), ...result });

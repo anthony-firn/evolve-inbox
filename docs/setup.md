@@ -51,6 +51,7 @@ For manual setup, copy `.env.example` to `.env` and generate each secret indepen
 | `MAIL_SEND_FROM` | Turns on [sending](#send-mail-optional) from this address, such as `My Name <hello@example.com>`. Each send uses the sender's own Resend API key, pasted in the reader | No; off unless set |
 | `MAIL_SEND_DAILY_LIMIT` | Send attempts allowed in any 24 hours, 1 to 500 | No; defaults to 20 |
 | `MAIL_SEND_COPY_SELF` | `on` sends a Bcc copy to `MAIL_SEND_FROM` so Sent records the delivered Message-ID; `off` stops it | No; defaults to on |
+| `MAIL_READER_ORIGINS` | Exact origins of [reader pages hosted elsewhere](evolve-mail-1.md) that may open this inbox with its password, such as `https://reader.example.com`. Separate several with commas. Never the inbox's own origin, which needs nothing | No; empty keeps the API same-origin only |
 
 ## 3. Add settings to Netlify and redeploy
 
@@ -123,6 +124,7 @@ Send a real message from another account to your chosen alias. Check that it arr
 | Webhook returns 507 | The inbox holds `MAIL_MAX_MESSAGES` messages. Delete mail or raise the cap. Deferred mail arrives when the sending servers retry, for up to 5 days. |
 | Webhook returns 413 | The entire JSON payload exceeds 5,000,000 bytes, including attachments. Byte-array JSON can be much larger than the original file. Hosting limits also apply. |
 | Webhook returns 503 | Storage or index updates could not be confirmed. Keep provider retries enabled; retries with the same Message-ID and content reuse the stored message. |
+| The any-inbox reader says the inbox must list its origin in `MAIL_READER_ORIGINS` | The inbox answered discovery but does not list the page's origin. Add exactly the origin the message names (scheme, host and port), then redeploy. |
 | A webhook secret was published | Remove the public value, rotate `MAIL_HOOK_SECRET` in Netlify, redeploy, and update the private alias or encrypted rule. Rotate the reader password too if it was exposed. |
 
 ## Send mail (optional)

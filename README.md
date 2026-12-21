@@ -74,6 +74,7 @@ What it does not do by default: the hook is authenticated by a secret in its URL
 - Keeps the inbox password in the browser tab's session storage, with a Lock button to clear it.
 - Optionally signs people in through your identity provider (OpenID Connect), with reader and admin roles from their groups. Off by default.
 - Optionally sends plain-text mail and replies with your own Resend API key, with a review step, a daily limit, a Sent list and reply threading. Off by default.
+- Optionally opens from one static reader page that connects to any inbox by address, over the `evolve-mail/1` contract, with conformance checks any server can run. Off by default: see [docs/evolve-mail-1.md](docs/evolve-mail-1.md).
 
 ## Try it locally
 
@@ -166,10 +167,13 @@ Only admins can send; the shared password counts as an admin. A stolen inbox pas
 
 ## API
 
+The reader contract, `evolve-mail/1`, is described with its conformance checks in [docs/evolve-mail-1.md](docs/evolve-mail-1.md).
+
 | Endpoint | Authentication | Role | Purpose |
 | --- | --- | --- | --- |
 | `GET /mail` | None (no mail in the page) | | Inbox interface |
-| `GET /mail/api/messages` | `Authorization: Bearer MAIL_PASSWORD`, or a provider session cookie | reader | Message metadata |
+| `GET /mail/api/info` | None (no mail, addresses or settings) | | Discovery: `evolve-mail/1`, version and optional features |
+| `GET /mail/api/messages` | `Authorization: Bearer MAIL_PASSWORD`, or a provider session cookie | reader | Message metadata; with `?limit=` and `?before=`, one page and the `next` cursor |
 | `GET /mail/api/messages/<id>` | Same | reader | Message body and attachments |
 | `GET /mail/api/session` | Same | reader | Who is signed in, their role and audit ID |
 | `GET /mail/api/status` | Same | admin | Storage access, inbound configuration and latest receipt |
@@ -180,7 +184,7 @@ Only admins can send; the shared password counts as an admin. A stolen inbox pas
 | `GET /mail/auth/login`, `GET /mail/auth/callback`, `POST /mail/auth/logout` | Provider sign-in, only when enabled | | Start sign-in, finish it, sign out |
 | `POST /mail/hook/<secret>` | Webhook secret | | Receive a parsed Forward Email message |
 
-The shared password holds the admin role. A missing role returns 403.
+The shared password holds the admin role. A missing role returns 403. Pages on origins listed in `MAIL_READER_ORIGINS` may call the API with the password, never with a session cookie ([details](docs/evolve-mail-1.md#mail_reader_origins)).
 
 ## Typed client and CLI
 

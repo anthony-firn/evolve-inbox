@@ -15,10 +15,12 @@ let storageRevision = 0;
 const mailVersions = new Map([...mailData.keys()].map((key) => [key, String(++storageRevision)]));
 // The mail provider is mocked: a send from these checks never leaves this process.
 const sends = [];
+// The origin of the separate any-inbox reader page, set once its server listens.
+let readerOrigin = '';
 const inbox = createInbox({
   fetch: async (url, init) => { sends.push({ url, key: init.headers.Authorization, ...JSON.parse(init.body) }); return Response.json({ id: 'fictional-provider-id' }); },
   setting: (key) => ({ MAIL_PASSWORD: 'browser-test-password', MAIL_HOOK_SECRET: 'browser-test-hook', MAIL_DOMAIN: 'example.com', MAIL_LABEL: 'Example Mail',
-    MAIL_SEND_FROM: 'Morgan <hello@example.com>' })[key] || '',
+    MAIL_SEND_FROM: 'Morgan <hello@example.com>', MAIL_READER_ORIGINS: readerOrigin })[key] || '',
   store: () => ({
     get: async (key) => structuredClone(mailData.get(key)),
     getWithMetadata: async (key) => mailData.has(key) ? { data: structuredClone(mailData.get(key)), etag: mailVersions.get(key) } : null,
@@ -286,7 +288,74 @@ try {
   } finally {
     await dev.close();
   }
-  console.log('Browser checks passed: demo, search, attachments, mobile layout, HTML isolation, authentication, setup status, late responses, retry, delete, compose and send, lock and IdP sign-in with roles.');
+  // The any-inbox reader: a static page on another origin opens this inbox by address, with the password in memory only.
+  const readerFiles = new Map([['/reader/', 'reader/index.html'], ['/reader/reader.js', 'reader/reader.js'], ['/assets/inbox.css', 'assets/inbox.css']]);
+  const readerServer = createServer(async (req, res) => {
+    const file = readerFiles.get(req.url);
+    if (!file) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'Content-Type': { html: 'text/html', js: 'text/javascript', css: 'text/css' }[file.split('.').pop()] });
+    res.end(await readFile(new URL(file, publicRoot)));
+  });
+  await new Promise((resolve) => readerServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = readerServer.address().port;
+    readerOrigin = `http://127.0.0.1:${port}`;
+    const inboxAddress = url.replace(/\/$/, '');
+    const remote = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const elsewhere = [];
+    await remote.route('**/*', (route) => {
+      // A fictional inbox that allows only identity-provider sign-in, whose cookie never crosses origins.
+      if (route.request().url() === 'https://oidc-only.example.test/mail/api/info') {
+        return route.fulfill({ json: { api: 'evolve-mail/1', software: 'evolve-inbox', version: '0.4.0', features: ['cursor', 'sent', 'oidc'] }, headers: { 'Access-Control-Allow-Origin': '*' } });
+      }
+      const target = new URL(route.request().url()).origin;
+      if (![readerOrigin, `http://localhost:${port}`, inboxAddress].includes(target)) { elsewhere.push(target); return route.abort(); }
+      return route.continue();
+    });
+    const page = await remote.newPage();
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('dialog', (dialog) => dialog.accept());
+    await page.goto(readerOrigin + '/reader/');
+    await page.getByRole('heading', { name: 'Open an inbox', exact: true }).waitFor();
+    await page.getByRole('textbox', { name: 'Inbox address' }).fill(inboxAddress);
+    await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await page.getByRole('heading', { name: new RegExp('^127\\.0\\.0\\.1:\\d+ inbox \\(\\d+\\)$') }).waitFor();
+    await page.getByRole('button', { name: /Notes from our project review/ }).click();
+    await page.locator('.reader').getByRole('heading', { name: 'Notes from our project review', exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => [sessionStorage.getItem('mail-node'), sessionStorage.getItem('mail-password'), localStorage.length]), [inboxAddress, null, 0],
+      'the reader keeps the inbox address for this tab and the password only in memory');
+    assert.ok(!page.url().includes('browser-test-password'));
+    // Sending works from a listed reader, with the password and the sender's own key in each request.
+    await page.getByRole('button', { name: 'Compose', exact: true }).click();
+    await page.getByRole('textbox', { name: 'To' }).fill('sam@example.net');
+    await page.getByRole('textbox', { name: 'Subject' }).fill('From the reader');
+    await page.getByRole('textbox', { name: 'Message' }).fill('Hi Sam.');
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Your Resend API key' }).fill('re_fictional_reader_key_0123');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByText('Sent.', { exact: true }).waitFor();
+    assert.deepEqual([sends.length, sends.at(-1).to, sends.at(-1).subject], [2, ['sam@example.net'], 'From the reader']);
+    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    assert.equal(await page.getByRole('textbox', { name: 'Inbox address' }).inputValue(), inboxAddress, 'Lock keeps the address and drops the password');
+    await page.getByRole('textbox', { name: 'Inbox address' }).fill('oidc-only.example.test');
+    await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await page.getByText('This inbox signs in only through its identity provider. Open it at https://oidc-only.example.test/mail/.', { exact: true }).waitFor();
+    // The same page on an origin the inbox does not list can discover it, but not open it.
+    const unlisted = await remote.newPage();
+    await unlisted.goto(`http://localhost:${port}/reader/`);
+    await unlisted.getByRole('textbox', { name: 'Inbox address' }).fill(inboxAddress);
+    await unlisted.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await unlisted.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await unlisted.getByText(`lists http://localhost:${port} in MAIL_READER_ORIGINS`, { exact: false }).waitFor();
+    assert.deepEqual(elsewhere, [], 'the reader talks only to the inbox it was given');
+    await remote.close();
+  } finally {
+    readerServer.close();
+  }
+  assert.deepEqual(errors, [], 'the any-inbox reader has no browser errors');
+  console.log('Browser checks passed: demo, search, attachments, mobile layout, HTML isolation, authentication, setup status, late responses, retry, delete, compose and send, lock, IdP sign-in with roles and the any-inbox reader.');
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

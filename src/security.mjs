@@ -77,8 +77,35 @@ export function clientAddress(peer, forwardedFor, proxies) {
   return ip;
 }
 
+/**
+ * MAIL_READER_ORIGINS: reader pages served from other origins that may call this inbox's API, with the password in each
+ * request. Exact origins separated by commas or spaces: https, or http on a loopback host for development, with no path.
+ * Returns null when any entry is not such an origin (a wildcard included), so a typo turns the list off instead of
+ * widening it.
+ */
+export function readerOrigins(value) {
+  const origins = [];
+  for (const entry of String(value || '').split(/[\s,]+/).filter(Boolean)) {
+    let url;
+    try { url = new URL(entry); } catch { return null; }
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (!(url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) || url.username || url.password ||
+        url.pathname !== '/' || url.search || url.hash || entry.includes('*')) return null;
+    origins.push(url.origin);
+  }
+  return origins;
+}
+
+/** Whether a browser Origin is this inbox's own: MAIL_SITE_URL when set, else the request's origin or Host header. */
+export function ownOrigin(req, origin, setting) {
+  let configured = '';
+  try { configured = new URL(setting('MAIL_SITE_URL')).origin; } catch { /* Unset: compare with the request only. */ }
+  if (configured && configured !== 'null') return origin === configured;
+  try { return origin === new URL(req.url).origin || new URL(origin).host === req.headers.get('host'); } catch { return false; }
+}
+
 export const noStore = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
-export const json = (body, status = 200) => Response.json(body, { status, headers: noStore });
+export const json = (body, status = 200, headers = {}) => Response.json(body, { status, headers: { ...noStore, ...headers } });
 
 // Keep the schema closed: never accept request URLs, exception messages or mail data.
 const events = new Set(['auth_rejected', 'auth_throttled', 'previous_credential_used', 'delivery_accepted', 'message_deleted', 'storage_unavailable', 'inbox_full',
