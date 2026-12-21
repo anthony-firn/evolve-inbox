@@ -399,6 +399,8 @@ function review(message) {
     sendButton.disabled = edit.disabled = true;
     try {
       const result = await jsonPost('send', { key, credentials: { resend: credential }, to: message.to, cc: message.cc, subject: message.subject, text: message.text, inReplyTo: message.inReplyTo });
+      // Still being sent, or its result was not saved: stay here, so Send asks again with the same key.
+      if (result.record.status === 'pending') return announce(result.notice);
       sendKey = credential;
       draft = null;
       view = 'sent';
@@ -406,7 +408,8 @@ function review(message) {
       await openSent(result.record.id);
       announce(result.notice || (result.duplicate ? 'This message was already sent.' : 'Sent.'));
     } catch (error) {
-      // The provider refused it, so nothing was sent: a corrected attempt gets a new key.
+      // The provider refused it and that is recorded, so nothing was sent: a corrected attempt gets a new key. After any
+      // other error the key stays, so sending again returns or completes the first attempt.
       if (error.data && error.data.record && error.data.record.status === 'failed') key = randomKey();
       report(error);
     } finally { sendButton.disabled = edit.disabled = false; }

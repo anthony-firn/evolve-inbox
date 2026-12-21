@@ -398,26 +398,133 @@ test('Reply goes to the parsed Reply-To or From address, never to an address-lik
   assert.ok(page.includes(String(replyAddresses)), 'the reader uses the same function');
 });
 
-test('when the record cannot be saved after the provider answers, the reply says what happened and a repeat never resends', async () => {
-  let breakIndex = false;
-  const t = setup();
+// Storage fails right after the provider answers, so the record stays pending. The returned function repairs storage.
+function breakAfterContent(t) {
+  let broken = false;
   const set = t.store.setJSON;
   t.store.setJSON = async (key, ...args) => {
-    if (breakIndex && key === 'sent/index') throw new Error('private storage detail');
-    if (key.startsWith('sent/sent-')) breakIndex = true;
+    if (broken && key === 'sent/index') throw new Error('private storage detail');
+    if (key.startsWith('sent/sent-')) broken = true;
     return set(key, ...args);
   };
+  return () => { t.store.setJSON = set; };
+}
+
+test('a result that could not be saved is completed by a repeat with the same key, which asks the provider once', async () => {
+  const t = setup({}, () => Response.json({ id: 'provider-first' }));
+  await t.receive({ messageId: '<m2@example.org>', references: '<m1@example.org>', from: one('alex@example.org'), subject: 'Plans', text: 'x' });
+  const inReplyTo = (await t.inbox())[0].id;
+  const repair = breakAfterContent(t);
+  // PostgreSQL returns stored JSON with its keys reordered; the repeat must still be the same request.
+  const get = t.store.get;
+  t.store.get = async (key, ...args) => {
+    const value = await get(key, ...args);
+    if (value && key.startsWith('sent/sent-')) value.headers = Object.fromEntries(Object.entries(value.headers).reverse());
+    return value;
+  };
   const key = 'unsaved-key-0123456789';
+  const response = await t.send({ key, inReplyTo });
+  assert.equal(response.status, 503);
+  assert.match(response.data.error, /^The message was sent, but its record could not be saved\. Send it again in a minute/);
+  assert.equal(response.data.record.status, 'pending');
+  assert.deepEqual(t.events.slice(-2).map((e) => e.event), ['mail_sent', 'storage_unavailable']);
+  repair();
+  // Within a minute the first attempt may still be running: nothing is asked again.
+  const early = await t.send({ key, inReplyTo });
+  assert.deepEqual([early.status, early.data.duplicate, early.data.record.status], [202, true, 'pending']);
+  assert.match(early.data.notice, /still being sent/);
+  assert.equal(t.calls.length, 1);
+  t.tick(60_000);
+  await Promise.all([1, 2, 3].map(() => t.send({ key, inReplyTo })));
+  assert.equal(t.calls.length, 2, 'one repeat at a time asks the provider');
+  assert.equal(t.calls[1].init.body, t.calls[0].init.body, 'the same request, built from the stored message');
+  assert.equal(t.calls[1].init.headers['Idempotency-Key'], t.calls[0].init.headers['Idempotency-Key']);
+  const done = await t.send({ key, inReplyTo });
+  assert.deepEqual([done.status, done.data.record.status, done.data.record.providerId], [200, 'sent', 'provider-first']);
+  assert.equal(t.calls.length, 2);
+  assertKeyKept(t);
+});
+
+test('a repeat resolves an unsaved refusal to failed, keeps a result saved meanwhile, and stops asking after a day', async () => {
+  const key = 'refused-key-0123456789';
+  const t = setup({}, () => Response.json({ name: 'validation_error', message: 'The example.com domain is not verified' }, { status: 403 }));
+  const repair = breakAfterContent(t);
   const response = await t.send({ key });
   assert.equal(response.status, 503);
-  assert.match(response.data.error, /^The message was sent, but its record could not be saved\. Sending again with the same key is safe/);
-  assert.deepEqual(t.events.map((e) => e.event), ['mail_sent', 'storage_unavailable']);
-  breakIndex = false;
-  t.store.setJSON = set;
+  assert.match(response.data.error, /^The provider refused the message, so nothing was sent, and its record could not be saved\./);
+  repair();
+  assert.equal((await t.sent()).items[0].status, 'pending');
+  t.tick(60_000);
   const again = await t.send({ key });
-  assert.deepEqual([again.status, again.data.duplicate, again.data.record.status], [202, true, 'pending']);
-  assert.equal(t.calls.length, 1);
-  assertKeyKept(t);
+  assert.deepEqual([again.status, again.data.record.status], [502, 'failed']);
+  assert.match(again.data.error, /nothing was sent/);
+  assert.equal((await t.sent()).items[0].status, 'failed');
+  assert.equal(t.calls.length, 2);
+
+  // A repeat never replaces a result saved meanwhile, for example by a slow first attempt.
+  const meanwhile = setup({}, async (n) => {
+    if (n === 1) return Response.json({ id: 'provider-first' });
+    const [entry] = await meanwhile.store.get('sent/index');
+    await meanwhile.store.setJSON('sent/index', [{ ...entry, status: 'sent', providerId: 'provider-first' }]);
+    return Response.json({ name: 'concurrent_idempotent_requests' }, { status: 409 });
+  });
+  const repairMeanwhile = breakAfterContent(meanwhile);
+  assert.equal((await meanwhile.send({ key })).status, 503);
+  repairMeanwhile();
+  meanwhile.tick(60_000);
+  const kept = await meanwhile.send({ key });
+  assert.deepEqual([kept.status, kept.data.record.status, kept.data.record.providerId], [200, 'sent', 'provider-first']);
+
+  // Without a repeat, the record stays pending only while the provider keeps the idempotency key.
+  const late = setup();
+  const repairLate = breakAfterContent(late);
+  assert.equal((await late.send({ key })).status, 503);
+  repairLate();
+  late.tick(23 * 3_600_000);
+  const [entry] = (await late.sent()).items;
+  assert.deepEqual([entry.status, entry.error], ['unknown', 'not_saved']);
+  const repeat = await late.send({ key });
+  assert.deepEqual([repeat.status, repeat.data.record.status], [202, 'unknown']);
+  assert.equal(late.calls.length, 1, 'never asked again once the provider may have forgotten the key');
+
+  // A record whose message was never stored was never sent.
+  const unstored = setup();
+  const set = unstored.store.setJSON;
+  let down = false;
+  unstored.store.setJSON = async (k, ...args) => {
+    if (k.startsWith('sent/sent-')) down = true;
+    if (down) throw new Error('private storage detail');
+    return set(k, ...args);
+  };
+  assert.equal((await unstored.send({ key })).status, 503);
+  unstored.store.setJSON = set;
+  unstored.tick(60_000);
+  const resolved = await unstored.send({ key });
+  assert.deepEqual([resolved.status, resolved.data.record.status, resolved.data.record.error], [502, 'failed', 'storage']);
+  assert.equal(unstored.calls.length, 0);
+});
+
+test('addresses compare in ASCII only: a Kelvin sign never stands in for k', async () => {
+  const K = '\u212A'; // KELVIN SIGN, which Unicode lowercasing turns into k
+  assert.equal(K.toLowerCase(), 'k');
+  const t = setup({ MAIL_SEND_FROM: 'desk@desk.example' });
+  const refused = await t.send({ to: `des${K}@example.org` });
+  assert.equal(refused.status, 400);
+  assert.match(refused.data.error, /^To address 1 is not a valid email address/);
+  assert.equal(t.calls.length, 0);
+  assert.deepEqual(sendSettings((k) => ({ MAIL_SEND_FROM: 'desk@desk.example', MAIL_DOMAIN: `DES${K}.EXAMPLE` })[k] ?? ''), { invalid: 'MAIL_SEND_FROM' });
+
+  await t.send({ to: 'desk@example.org', subject: 'Plans', text: 'Line one' });
+  const copy = { messageId: '<ses-k@delivery.example.test>', from: one('desk@desk.example'), to: one('desk@example.org'),
+    subject: 'Plans', text: 'Line one', dmarc: dmarcPass('desk.example') };
+  const lookalikes = [{ ...copy, from: one(`des${K}@desk.example`) }, { ...copy, from: one(`DES${K}@DES${K}.EXAMPLE`) },
+    { ...copy, to: one(`des${K}@example.org`) }, { ...copy, dmarc: dmarcPass(`des${K}.example`) }];
+  for (const [n, lookalike] of lookalikes.entries()) assert.equal((await t.receive({ ...lookalike, messageId: `<kelvin-${n}@delivery.example.test>` })).status, 200);
+  assert.equal((await t.inbox()).length, lookalikes.length, 'each look-alike is ordinary mail');
+  assert.equal((await t.sent()).items[0].deliveredMessageId, undefined);
+  // ASCII letters still compare without case.
+  await t.receive({ ...copy, from: one('DESK@Desk.Example'), dmarc: dmarcPass('DESK.example') });
+  assert.equal((await t.sent()).items[0].deliveredMessageId, '<ses-k@delivery.example.test>');
 });
 
 test('PostgreSQL keeps sent records in its state table with versioned writes; received mail keys stay off that path', async () => {

@@ -77,7 +77,7 @@ export async function readIncoming(req, signingKey = '') {
     // Parsed addresses for replies and for recognising our own sent mail, and the (organizational) From domain the
     // DMARC result applies to, as the provider's mailauth reports it.
     addresses: { from: parsed(msg.from), to: parsed(msg.to), cc: parsed(msg.cc), replyTo: parsed(msg.replyTo) },
-    dmarcDomain: [msg.dmarc?.status?.header?.from, msg.dmarc?.domain].find((v) => typeof v === 'string')?.trim().toLowerCase().slice(0, 253) ?? '',
+    dmarcDomain: [msg.dmarc?.status?.header?.from, msg.dmarc?.domain].find((v) => typeof v === 'string')?.trim().replace(/[A-Z]+/g, (c) => c.toLowerCase()).slice(0, 253) ?? '',
     attachments: (msg.attachments ?? []).map((a) => {
       if (!a || typeof a !== 'object') throw new InvalidMail('Invalid attachment.');
       const content = a.content?.data ?? a.content ?? [];

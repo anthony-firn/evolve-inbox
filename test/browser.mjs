@@ -207,6 +207,18 @@ try {
   await live.getByRole('textbox', { name: 'Message' }).fill('Hi Sam.');
   await live.getByRole('button', { name: 'Review', exact: true }).click();
   await live.getByText('Sending with the Resend key you entered. It is kept only while this page is open.', { exact: false }).waitFor();
+  // A result the server could not save: the page stays on review, and Send asks again with the same key.
+  const keys = [];
+  const unsaved = { error: 'The provider refused the message, so nothing was sent, and its record could not be saved. Send it again in a minute to try again and save the result.',
+    record: { id: 'sent-000000000000000000000000', status: 'pending' } };
+  await live.route('**/mail/api/send', (route) => { keys.push(route.request().postDataJSON().key); return route.fulfill({ status: 503, json: unsaved }); }, { times: 1 });
+  await live.getByRole('button', { name: 'Send', exact: true }).click();
+  await live.getByText(unsaved.error, { exact: true }).waitFor();
+  await live.route('**/mail/api/send', (route) => { keys.push(route.request().postDataJSON().key); return route.fulfill({ status: 202, json: { record: unsaved.record, duplicate: true, notice: 'Still being sent.' } }); }, { times: 1 });
+  await live.getByRole('button', { name: 'Send', exact: true }).click();
+  await live.getByText('Still being sent.', { exact: true }).waitFor();
+  await live.getByRole('heading', { name: 'Review before sending' }).waitFor();
+  assert.deepEqual([keys.length, keys[0] === keys[1]], [2, true], 'Send repeats with the same key');
   await live.getByRole('button', { name: 'Forget key', exact: true }).click();
   await live.getByRole('textbox', { name: 'Your Resend API key' }).waitFor();
   await live.getByRole('button', { name: 'Edit', exact: true }).click();
