@@ -435,12 +435,14 @@ test('a result that could not be saved is completed by a repeat with the same ke
   assert.match(early.data.notice, /still being sent/);
   assert.equal(t.calls.length, 1);
   t.tick(60_000);
-  await Promise.all([1, 2, 3].map(() => t.send({ key, inReplyTo })));
+  const repeats = await Promise.all([1, 2, 3].map(() => t.send({ key, inReplyTo })));
   assert.equal(t.calls.length, 2, 'one repeat at a time asks the provider');
+  // The repeat that asked has a new answer, so it is not reported as a copy of an earlier one.
+  assert.deepEqual(repeats.filter((r) => !r.data.duplicate).map((r) => [r.status, r.data.record.status]), [[200, 'sent']]);
   assert.equal(t.calls[1].init.body, t.calls[0].init.body, 'the same request, built from the stored message');
   assert.equal(t.calls[1].init.headers['Idempotency-Key'], t.calls[0].init.headers['Idempotency-Key']);
   const done = await t.send({ key, inReplyTo });
-  assert.deepEqual([done.status, done.data.record.status, done.data.record.providerId], [200, 'sent', 'provider-first']);
+  assert.deepEqual([done.status, done.data.duplicate, done.data.record.status, done.data.record.providerId], [200, true, 'sent', 'provider-first']);
   assert.equal(t.calls.length, 2);
   assertKeyKept(t);
 });
@@ -501,7 +503,33 @@ test('a repeat resolves an unsaved refusal to failed, keeps a result saved meanw
   unstored.tick(60_000);
   const resolved = await unstored.send({ key });
   assert.deepEqual([resolved.status, resolved.data.record.status, resolved.data.record.error], [502, 'failed', 'storage']);
+  assert.equal(resolved.data.error, 'The message could not be stored, so nothing was sent.');
   assert.equal(unstored.calls.length, 0);
+});
+
+test('a repeat must carry the same Resend key: another key could belong to another account', async () => {
+  const other = 're_fictional_other_key_0123456789';
+  const t = setup();
+  const repair = breakAfterContent(t);
+  const key = 'same-provider-key-0123456789';
+  assert.equal((await t.send({ key })).status, 503);
+  repair();
+  t.tick(61_000);
+  const refused = await t.send({ key, credentials: { resend: other } });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.error, 'Use the same Resend key as the first attempt. A different key could send this message twice.');
+  assert.equal(t.calls.length, 1, 'Resend is not called with the other key');
+  // The refusal does not hold up a repeat with the right key.
+  const again = await t.send({ key });
+  assert.deepEqual([again.status, again.data.duplicate, again.data.record.status], [200, false, 'sent']);
+  assert.deepEqual(t.calls.map((c) => c.init.headers.Authorization), ['Bearer ' + KEY, 'Bearer ' + KEY]);
+  // Only a one-way check of the key is stored, and it never leaves the server.
+  assert.match((await t.store.get('sent/index'))[0].keyCheck, /^[0-9a-f]{64}$/);
+  assert.equal((await t.sent()).items.length, 1);
+  assert.equal((await t.call('/api/sent/' + again.data.record.id)).status, 200);
+  assert.ok(!t.responses.some((r) => r.includes('keyCheck')));
+  assertKeyKept(t);
+  assertKeyKept(t, other);
 });
 
 test('addresses compare in ASCII only: a Kelvin sign never stands in for k', async () => {

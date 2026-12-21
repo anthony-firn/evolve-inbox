@@ -151,27 +151,37 @@ function sameOrigin(req, setting) {
 }
 
 // The provider has answered but the record could not be updated. The reserved record stays pending until a repeat with the
-// same key asks the provider again and saves its answer.
+// same send key and Resend key asks the provider again and saves its answer. Only the provider's idempotency key, which
+// Resend keeps for 24 hours, stops that repeat from sending a second time; the inbox never repeats a recorded result.
+const AGAIN = 'Send it again in a minute with the same Resend key. The repeat uses the same Resend idempotency key, which Resend keeps for 24 hours to stop a second send.';
 const UNSAVED = {
-  sent: 'The message was sent, but its record could not be saved. Send it again in a minute to save the result: the same key never sends twice.',
-  unknown: 'The provider did not confirm the message, and its record could not be saved. It may have been sent. Send it again in a minute to ask the provider: the same key never sends twice.',
-  failed: 'The provider refused the message, so nothing was sent, and its record could not be saved. Send it again in a minute to try again and save the result.',
+  sent: 'The message was sent, but its record could not be saved. ' + AGAIN,
+  unknown: 'The provider did not confirm the message, and its record could not be saved. It may have been sent. ' + AGAIN,
+  failed: 'The provider refused the message, so nothing was sent, and its record could not be saved. ' + AGAIN,
 };
 const OUTCOMES = {
   sent: [200, ''],
-  pending: [202, 'This message is still being sent, or its result was not saved. Send it again in a minute: the same key never sends twice.'],
+  pending: [202, 'This message is still being sent, or its result was not saved. ' + AGAIN],
   unknown: [202, 'The provider did not confirm this message. It may have been sent: check Sent before sending it again.'],
   failed: [502, 'The provider refused this message, so nothing was sent.'],
 };
-// Once the provider no longer keeps the idempotency key, a pending record can never be checked and is not confirmed.
-const settled = (entry, at) => entry.status === 'pending' && at - entry.createdAt >= REPLAY_MS ? { ...entry, status: 'unknown', error: entry.error || 'not_saved' } : entry;
-const retryable = (entry, at) => entry.status === 'pending' && at - entry.createdAt < REPLAY_MS &&
+// What a reader sees. Once the provider no longer keeps the idempotency key, a pending record can never be checked and
+// is not confirmed. The key check stays in storage.
+function shown({ keyCheck, ...entry }, at) {
+  return entry.status === 'pending' && at - entry.createdAt >= REPLAY_MS ? { ...entry, status: 'unknown', error: entry.error || 'not_saved' } : entry;
+}
+const retryable = (entry, at) => entry.status === 'pending' && !!entry.keyCheck && at - entry.createdAt < REPLAY_MS &&
   at - Math.max(entry.createdAt, entry.retriedAt ?? 0) >= RETRY_AFTER_MS;
+// A one-way check of the provider keys, bound to one record, so a repeat can prove it carries the same keys. The keys are
+// long and random, so the check reveals nothing useful about them; the keys themselves are never stored.
+const keyCheckOf = (id, pairs) => createHash('sha256').update(JSON.stringify(['evolve-inbox/send-key-check/1', id, pairs])).digest('hex');
 
-function outcome(entry, duplicate = false) {
+// duplicate: this request returned an existing record and called no provider.
+function outcome(stored, duplicate = false) {
+  const { keyCheck, ...entry } = stored;
   const [status, text] = OUTCOMES[entry.status] ?? OUTCOMES.unknown;
   const body = { record: entry, duplicate };
-  if (entry.status === 'failed') body.error = text + (entry.error ? ' (' + entry.error + ')' : '');
+  if (entry.status === 'failed') body.error = entry.error === 'storage' ? 'The message could not be stored, so nothing was sent.' : text + (entry.error ? ' (' + entry.error + ')' : '');
   else if (text) body.notice = text;
   return json(body, status);
 }
@@ -182,7 +192,7 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
   async function find(s, id) {
     const [content, list] = await Promise.all([s.get('sent/' + id, { type: 'json' }), s.get(SENT_INDEX, { type: 'json' })]);
     const entry = (list ?? []).find((e) => e.id === id);
-    return content || entry ? settled({ ...entry, ...content }, now()) : null;
+    return content || entry ? shown({ ...entry, ...content }, now()) : null;
   }
 
   async function parentOf(s, id) {
@@ -285,21 +295,24 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
     const key = body.key ?? randomUUID();
     if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new InvalidMail('key must be 16 to 128 letters, digits, - or _.');
     const id = 'sent-' + createHash('sha256').update(key).digest('hex').slice(0, 24);
+    const keyCheck = keyCheckOf(id, usable.map((p) => [p.name, credentials[p.name]]));
     const at = now();
     const match = matchKey(message.subject, [...message.to, ...message.cc], message.text);
     const messageId = `<${randomUUID()}@${config.address.slice(config.address.lastIndexOf('@') + 1)}>`;
     const headers = { 'Message-ID': messageId, ...message.headers };
-    const entry = { id, createdAt: at, status: 'pending', to: message.to, cc: message.cc, subject: line(message.subject, 200), messageId, inReplyTo: message.inReplyTo, match };
-    let existing = null, retry = false, wait = 0;
+    const entry = { id, createdAt: at, status: 'pending', to: message.to, cc: message.cc, subject: line(message.subject, 200), messageId, inReplyTo: message.inReplyTo, match, keyCheck };
+    let existing = null, retry = false, otherKey = false, wait = 0;
     // Reserve the record before calling the provider; the same compare-and-swap counts the limit, so racing sends cannot pass it.
     await updateIndex(s, (list) => {
       const i = list.findIndex((e) => e.id === id);
       existing = list[i] ?? null;
-      retry = false;
+      retry = otherKey = false;
       wait = 0;
       if (existing) {
         // The provider's answer to this key was never saved: one repeat at a time asks again with the same idempotency key.
+        // Another provider key could belong to another account, which does not know that idempotency key.
         if (existing.match !== match || existing.inReplyTo !== message.inReplyTo || !retryable(existing, at)) return list;
+        if (existing.keyCheck !== keyCheck) { otherKey = true; return list; }
         retry = true;
         const next = [...list];
         next[i] = { ...existing, retriedAt: at };
@@ -311,7 +324,8 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
     }, SENT_INDEX);
     if (existing && !retry) {
       if (existing.match !== match || existing.inReplyTo !== message.inReplyTo) throw new InvalidMail('This send key was already used for a different message.', 409);
-      return outcome(settled(existing, at), true);
+      if (otherKey) throw new InvalidMail('Use the same Resend key as the first attempt. A different key could send this message twice.', 409);
+      return outcome(shown(existing, at), true);
     }
     if (wait) {
       record('send_limited', 'reader', { actor: principal.actor });
@@ -342,7 +356,8 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
       record('storage_unavailable', 'reader');
       return json({ error: UNSAVED[result.status], record: { id, status: 'pending' } }, 503);
     }
-    return outcome(saved ?? { ...(existing ?? entry), ...result }, retry);
+    // A repeat that reached the provider is a new answer, not a copy of a saved one.
+    return outcome(saved ?? { ...(existing ?? entry), ...result });
   }
 
   /** A copy leaves the inbox only if the provider parsed exactly one From address, equal to ours (display names are never
@@ -383,7 +398,7 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
   async function list(s) {
     const config = sendSettings(setting);
     const at = now();
-    const items = ((await s.get(SENT_INDEX, { type: 'json' })) ?? []).map((e) => settled(e, at));
+    const items = ((await s.get(SENT_INDEX, { type: 'json' })) ?? []).map((e) => shown(e, at));
     const enabled = !!config && !config.invalid;
     return { enabled, ...(enabled ? { from: config.from, dailyLimit: config.dailyLimit, copySelf: config.copySelf, maxRecipients: MAX_RECIPIENTS } : config ? { invalid: config.invalid } : {}),
       sentLast24h: items.filter((e) => e.createdAt > at - DAY_MS).length, items };

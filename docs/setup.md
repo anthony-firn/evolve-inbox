@@ -139,8 +139,8 @@ Sending is off until `MAIL_SEND_FROM` is set. It sends plain text through your o
 | --- | --- |
 | No Compose button | `MAIL_SEND_FROM` is unset or invalid (the API names the setting), or you signed in with the reader role. |
 | Failed: `validation_error` with 401 or 403 | The key is wrong, revoked, or not allowed to send for this domain, or the domain is not verified in Resend. Use **Forget key** and paste a new one. |
-| Pending, or 503 "its record could not be saved" | Storage failed after Resend answered. Stay on the review and press **Send** again after a minute: the same key asks Resend for its first answer and saves it, without sending twice. A pending record nobody repeats shows as Not confirmed after 23 hours. |
-| Not confirmed | Resend did not answer in time or returned a server error. The message may have been sent; check with a recipient or in Resend before sending again. |
+| Pending, or 503 "its record could not be saved" | Storage failed after Resend answered. Stay on the review and press **Send** again after a minute with the same Resend key. The repeat uses the same Resend idempotency key, and Resend's idempotency (24 hours) is what stops a second send; the inbox then saves the answer. A different Resend key is refused. A pending record nobody repeats shows as Not confirmed after 23 hours. |
+| Not confirmed | Resend did not answer in time or returned a server error. The message may have been sent, and the inbox never repeats it; check with a recipient or in Resend before sending again. |
 | Sent, but no copy received | The From address is not routed to this inbox, `MAIL_SEND_COPY_SELF` is `off`, the copy did not pass DMARC for your domain (or the provider's DMARC result did not name the domain), or it arrived more than an hour later. It is then in the inbox as ordinary mail. |
 | 403 "Send from the inbox page" | The page's origin differs from `MAIL_SITE_URL`, or, without it, a proxy rewrote the Host header. Set `MAIL_SITE_URL` to the origin you open the inbox at. |
 | 429 | The daily limit is reached. The response says when to retry. |
