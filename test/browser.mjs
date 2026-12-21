@@ -176,7 +176,7 @@ try {
   await live.getByRole('button', { name: 'Delete', exact: true }).click();
   await live.getByRole('heading', { name: 'Example Mail inbox (2)', exact: true }).waitFor();
 
-  // Reply with the sender's own Resend key: review first, then send. The key is kept only for this tab.
+  // Reply with the sender's own Resend key: review first, then send. The key stays in page memory, never in browser storage.
   await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
   await live.getByRole('button', { name: 'Reply', exact: true }).click();
   assert.equal(await live.getByRole('textbox', { name: 'To' }).inputValue(), 'alex@example.org');
@@ -199,17 +199,15 @@ try {
   assert.deepEqual([sends[0].url, sends[0].key, sends[0].to, sends[0].subject, sends[0].text, sends[0].bcc],
     ['https://api.resend.com/emails', 'Bearer re_fictional_browser_key_0123', ['alex@example.org'], 'Re: Your new inbox is ready', 'Thanks, Alex.', ['hello@example.com']]);
   assert.equal(await live.locator('.message-list .item').count(), 1, 'the Sent list shows the record');
-  assert.equal(await live.evaluate(() => sessionStorage.getItem('mail-send-key')), 're_fictional_browser_key_0123');
-  assert.equal(await live.evaluate(() => localStorage.getItem('mail-send-key')), null, 'kept for this tab only unless remembered');
+  assert.ok(!(await live.evaluate(() => JSON.stringify([{ ...sessionStorage }, { ...localStorage }]))).includes('re_fictional'), 'the key is not in browser storage');
   assert.ok(!JSON.stringify([...mailData]).includes('re_fictional_browser_key'), 'the key is not stored on the server');
   await live.getByRole('button', { name: 'Compose', exact: true }).click();
   await live.getByRole('textbox', { name: 'To' }).fill('sam@example.net');
   await live.getByRole('textbox', { name: 'Subject' }).fill('Hello');
   await live.getByRole('textbox', { name: 'Message' }).fill('Hi Sam.');
   await live.getByRole('button', { name: 'Review', exact: true }).click();
-  await live.getByText('Sending with the Resend key saved in this tab.', { exact: false }).waitFor();
+  await live.getByText('Sending with the Resend key you entered. It is kept only while this page is open.', { exact: false }).waitFor();
   await live.getByRole('button', { name: 'Forget key', exact: true }).click();
-  assert.equal(await live.evaluate(() => sessionStorage.getItem('mail-send-key')), null);
   await live.getByRole('textbox', { name: 'Your Resend API key' }).waitFor();
   await live.getByRole('button', { name: 'Edit', exact: true }).click();
   await live.getByRole('button', { name: 'Cancel', exact: true }).click();

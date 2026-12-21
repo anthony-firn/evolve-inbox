@@ -18,6 +18,9 @@ const addresses = (field) => {
   if (!Array.isArray(field.value)) return text(field.text);
   return field.value.map((v) => v && (v.name ? `${text(v.name)} <${text(v.address)}>` : text(v.address))).filter(Boolean).join(', ');
 };
+// Only the addresses the provider parsed, never display text: a display name can itself look like an address.
+const parsed = (field) => !Array.isArray(field?.value) ? [] : field.value.flatMap((v) => Array.isArray(v?.group) ? v.group : [v])
+  .map((v) => v?.address).filter((a) => typeof a === 'string' && a).slice(0, 100).map((a) => a.slice(0, 320));
 const result = (check) => {
   const value = check?.status?.result ?? check?.result ?? (Array.isArray(check?.results) ? check.results[0]?.status?.result : undefined);
   // Result codes are short words such as pass or softfail; the list repeats them for every message.
@@ -71,6 +74,10 @@ export async function readIncoming(req, signingKey = '') {
     // mailparser also uses false when a message has no HTML alternative.
     html: msg.html === false ? '' : text(msg.html),
     auth: { spf: result(msg.spf), dkim: result(msg.dkim), dmarc: result(msg.dmarc) },
+    // Parsed addresses for replies and for recognising our own sent mail, and the (organizational) From domain the
+    // DMARC result applies to, as the provider's mailauth reports it.
+    addresses: { from: parsed(msg.from), to: parsed(msg.to), cc: parsed(msg.cc), replyTo: parsed(msg.replyTo) },
+    dmarcDomain: [msg.dmarc?.status?.header?.from, msg.dmarc?.domain].find((v) => typeof v === 'string')?.trim().toLowerCase().slice(0, 253) ?? '',
     attachments: (msg.attachments ?? []).map((a) => {
       if (!a || typeof a !== 'object') throw new InvalidMail('Invalid attachment.');
       const content = a.content?.data ?? a.content ?? [];

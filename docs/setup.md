@@ -45,7 +45,7 @@ For manual setup, copy `.env.example` to `.env` and generate each secret indepen
 | `MAIL_HOOK_SECRET` | Separate secret in the inbound webhook URL | Yes |
 | `MAIL_LABEL` | Inbox name in the reader | No; defaults to Evolve Inbox |
 | `MAIL_DOMAIN` | Domain shown in setup guidance and checked by the doctor | For the doctor |
-| `MAIL_SITE_URL` | Stable HTTPS origin checked by the doctor | For the doctor; local use only |
+| `MAIL_SITE_URL` | The inbox's public HTTPS origin. The doctor checks it; identity provider sign-in and sending accept state-changing requests only from it | For the doctor, sign-in, and sending behind a proxy that rewrites the Host header |
 | `MAIL_MAX_MESSAGES` | Flood cap: once the list holds this many messages (1 to 2,000), new mail gets a 507 until you delete some. Set it only if something alerts you when the inbox fills: a full inbox defers, then bounces, all new mail | No; off unless set |
 | `MAIL_HOOK_SIGNING_KEY` | Forward Email's webhook signature verification key; deliveries must then carry a valid `X-Webhook-Signature` | No; off unless set |
 | `MAIL_SEND_FROM` | Turns on [sending](#send-mail-optional) from this address, such as `My Name <hello@example.com>`. Each send uses the sender's own Resend API key, pasted in the reader | No; off unless set |
@@ -132,15 +132,16 @@ Sending is off until `MAIL_SEND_FROM` is set. It sends plain text through your o
 1. In Resend, add and verify the domain of the address you will send from, following Resend's DNS instructions. Keep Forward Email's MX records for receiving, and check that no new record replaces them or your existing SPF record.
 2. Create an API key with sending access only, restricted to that domain, at resend.com/api-keys. Keep it in your password manager. Do not put it in `.env` or Netlify: the inbox does not read one from there.
 3. Make sure the From address is routed to this inbox by Forward Email. Each send puts a Bcc copy to that address, and the copy coming back is how Sent learns the Message-ID recipients see.
-4. Set `MAIL_SEND_FROM` (and, if you like, `MAIL_SEND_DAILY_LIMIT` or `MAIL_SEND_COPY_SELF`) in Netlify with Functions scope, or in `.env` for Docker Compose, then redeploy. With `MAIL_DOMAIN` set, the From address must be on that domain.
-5. Open `/mail` as an admin, choose **Compose**, write to an address you control, choose **Review**, paste the key and **Send**. Within a minute or two, Sent should show the message as "Sent, copy received" with a delivered Message-ID, and the copy should not appear in the inbox.
+4. Set `MAIL_SEND_FROM` (and, if you like, `MAIL_SEND_DAILY_LIMIT` or `MAIL_SEND_COPY_SELF`) in Netlify with Functions scope, or in `.env` for Docker Compose, then redeploy. With `MAIL_DOMAIN` set, the From address must be on that domain. Self-hosted behind a reverse proxy, also set `MAIL_SITE_URL` to the public origin: with it set, only that origin can send, and without it a proxy that rewrites the Host header makes every send a 403.
+5. Open `/mail` as an admin, choose **Compose**, write to an address you control, choose **Review**, paste the key and **Send**. The key stays in the page's memory until you reload, **Lock** or choose **Forget key**. Within a minute or two, Sent should show the message as "Sent, copy received" with a delivered Message-ID, and the copy should not appear in the inbox.
 
 | Symptom | Check |
 | --- | --- |
 | No Compose button | `MAIL_SEND_FROM` is unset or invalid (the API names the setting), or you signed in with the reader role. |
 | Failed: `validation_error` with 401 or 403 | The key is wrong, revoked, or not allowed to send for this domain, or the domain is not verified in Resend. Use **Forget key** and paste a new one. |
 | Not confirmed | Resend did not answer in time or returned a server error. The message may have been sent; check with a recipient or in Resend before sending again. |
-| Sent, but no copy received | The From address is not routed to this inbox, `MAIL_SEND_COPY_SELF` is `off`, the copy failed DMARC, or it arrived more than an hour later. It is then in the inbox as ordinary mail. |
+| Sent, but no copy received | The From address is not routed to this inbox, `MAIL_SEND_COPY_SELF` is `off`, the copy did not pass DMARC for your domain (or the provider's DMARC result did not name the domain), or it arrived more than an hour later. It is then in the inbox as ordinary mail. |
+| 403 "Send from the inbox page" | The page's origin differs from `MAIL_SITE_URL`, or, without it, a proxy rewrote the Host header. Set `MAIL_SITE_URL` to the origin you open the inbox at. |
 | 429 | The daily limit is reached. The response says when to retry. |
 
 SMTP submission, IMAP and POP3 are not implemented. To send from another mail client, configure that provider separately and keep its credentials apart from both inbox secrets.

@@ -119,7 +119,8 @@ await test('PostgreSQL storage contract against a real database', async (t) => {
     assert.deepEqual((await Promise.all([1, 2, 3].map(send))).map((r) => r.status).sort(), [200, 200, 429]);
     assert.equal(calls, 2);
     const subject = (await (await request('/api/sent')).json()).items[0].subject;
-    const copy = { messageId: '<delivered@example.org>', from: 'owner@example.org', to: 'friend@example.net', subject, text: 'Fictional\n', dmarc: { status: { result: 'pass' } } };
+    const copy = { messageId: '<delivered@example.org>', from: { value: [{ address: 'owner@example.org' }] }, to: { value: [{ address: 'friend@example.net' }] },
+      subject, text: 'Fictional\n', dmarc: { status: { result: 'pass', header: { from: 'example.org' } } } };
     assert.equal((await request('/hook/'+settings.MAIL_HOOK_SECRET, copy)).status, 200);
     const entry = (await (await request('/api/sent')).json()).items.find((e) => e.subject === subject);
     assert.equal(entry.deliveredMessageId, '<delivered@example.org>');

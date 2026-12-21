@@ -8,7 +8,7 @@ import { getStore } from '@netlify/blobs';
 import { InvalidMail, readIncoming } from './incoming.mjs';
 import { metadata, updateIndex, writeJSON } from './mail-store.mjs';
 import { createOidc } from './oidc.mjs';
-import { addressesIn, createSender } from './outgoing.mjs';
+import { addressesIn, createSender, replyAddresses } from './outgoing.mjs';
 
 // Least privilege per API route. The shared password and IdP admins hold 'admin', which includes 'reader'.
 const FIXED_ROUTES = { '/mail/api/messages': 'messages', '/mail/api/status': 'status', '/mail/api/session': 'session', '/mail/api/sent': 'sent', '/mail/api/send': 'send' };
@@ -259,17 +259,14 @@ const when = (t) => new Date(t).toLocaleString();
 const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const releaseAttachments = () => { attachmentUrls.forEach((url) => URL.revokeObjectURL(url)); attachmentUrls = []; };
 ${addressesIn}
+${replyAddresses}
 const canSend = () => !!(sending && sending.enabled) && (!who || who.role === 'admin');
 const reSubject = (subject) => subject.trim().toLowerCase().startsWith('re:') ? subject.trim() : 'Re: ' + subject.trim();
 const randomKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 const leaveDraft = () => { if (draft && !confirm('Discard this draft?')) return false; draft = null; return true; };
-// Bring your own key: the Resend key stays in this tab unless the person chooses to remember it on this device.
-const sendKey = {
-  where: () => localStorage.getItem('mail-send-key') ? 'device' : sessionStorage.getItem('mail-send-key') ? 'tab' : '',
-  get: () => localStorage.getItem('mail-send-key') || sessionStorage.getItem('mail-send-key') || '',
-  save: (value, remember) => { sendKey.forget(); (remember ? localStorage : sessionStorage).setItem('mail-send-key', value); },
-  forget: () => { localStorage.removeItem('mail-send-key'); sessionStorage.removeItem('mail-send-key'); },
-};
+// Bring your own key: the Resend key lives only in this page's memory, never in browser storage, which other pages on
+// the same origin could read. Reload, Lock or Forget key drops it.
+let sendKey = '';
 function announce(message) {
   notice = message;
   const status = document.getElementById('mail-notice');
@@ -334,7 +331,7 @@ function login(problem) {
   sending = null;
   sent = [];
   draft = null;
-  sessionStorage.removeItem('mail-send-key');
+  sendKey = '';
   releaseAttachments();
   document.body.classList.remove('reading');
   const input = el('input', { type: 'password', placeholder: 'Password', ariaLabel: 'Inbox password', autocomplete: 'current-password', required: true });
@@ -403,8 +400,7 @@ async function open(id) {
   reader.replaceChildren(
     el('div', { className: 'row' },
       el('button', { textContent: '← Inbox', onclick: back }),
-      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: addressesIn(m.replyTo || m.from).filter((a) => a.indexOf('@') > 0).join(', '),
-        subject: reSubject(m.subject || ''), inReplyTo: m.id, replyingTo: m.subject }) }) : '',
+      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: replyAddresses(m), subject: reSubject(m.subject || ''), inReplyTo: m.id, replyingTo: m.subject }) }) : '',
       who && who.role !== 'admin' ? '' : el('button', { textContent: 'Delete', disabled: !!demoMessages, title: demoMessages ? 'Read-only demonstration' : '', onclick: async (event) => {
         if (!confirm('Delete this message?')) return;
         const button = event.currentTarget;
@@ -597,24 +593,21 @@ function review(message) {
   const reader = document.querySelector('.reader');
   const heading = el('h2', { textContent: 'Review before sending', tabIndex: -1 });
   const keyInput = el('input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 're_...' });
-  const remember = el('input', { type: 'checkbox' });
   const keyArea = el('div', { className: 'compose' });
   const showKey = () => {
     if (demoMessages) return keyArea.replaceChildren(el('p', { className: 'muted', textContent: 'This is a demonstration: Send never sends anything.' }));
-    const saved = sendKey.where();
-    keyArea.replaceChildren(...(saved ? [el('p', { className: 'row muted' }, 'Sending with the Resend key saved ' + (saved === 'device' ? 'on this device.' : 'in this tab.'),
-      el('button', { type: 'button', textContent: 'Forget key', onclick: () => { sendKey.forget(); showKey(); announce('The Resend key was removed from this browser.'); } }))]
+    keyArea.replaceChildren(...(sendKey ? [el('p', { className: 'row muted' }, 'Sending with the Resend key you entered. It is kept only while this page is open.',
+      el('button', { type: 'button', textContent: 'Forget key', onclick: () => { sendKey = ''; showKey(); announce('The Resend key was removed from this page.'); } }))]
       : [el('label', { className: 'field' }, el('span', { textContent: 'Your Resend API key' }), keyInput),
-        el('label', { className: 'muted' }, remember, ' Remember on this device'),
         el('p', { className: 'muted' }, 'Send with your own Resend account. Create a sending-only key for your domain at ',
           el('a', { href: 'https://resend.com/api-keys', target: '_blank', rel: 'noopener noreferrer', textContent: 'resend.com/api-keys' }),
-          '. The key goes to your inbox server with each send and is never stored there.')]));
+          '. The key is kept only while this page is open. It goes to your inbox server with each send and is never stored there.')]));
   };
   const edit = el('button', { textContent: 'Edit', onclick: showDraft });
   const sendButton = el('button', { className: 'primary', textContent: 'Send', onclick: async () => {
-    const credential = demoMessages ? '' : sendKey.get() || keyInput.value.trim();
+    const credential = demoMessages ? '' : sendKey || keyInput.value.trim();
     if (!demoMessages && !/^re_[A-Za-z0-9_-]{8,250}$/.test(credential)) {
-      sendKey.forget();
+      sendKey = '';
       showKey();
       announce('Paste your Resend API key. It starts with re_.');
       return keyInput.focus();
@@ -622,7 +615,7 @@ function review(message) {
     sendButton.disabled = edit.disabled = true;
     try {
       const result = await jsonPost('send', { key, credentials: { resend: credential }, to: message.to, cc: message.cc, subject: message.subject, text: message.text, inReplyTo: message.inReplyTo });
-      if (!sendKey.where()) sendKey.save(credential, remember.checked);
+      sendKey = credential;
       draft = null;
       view = 'sent';
       await loadSent();

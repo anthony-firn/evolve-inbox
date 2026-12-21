@@ -37,6 +37,13 @@ export function addressesIn(value) {
   return found;
 }
 
+/** A reply goes to the parsed Reply-To addresses, else the parsed From: never to text from a display name. Messages
+ * stored before addresses were parsed get an empty To. The reader page runs this same function. */
+export function replyAddresses(message) {
+  const parsed = (message && message.addresses) || {};
+  return ((parsed.replyTo && parsed.replyTo.length ? parsed.replyTo : parsed.from) || []).join(', ');
+}
+
 // Message-IDs as they may appear in headers: printable ASCII without spaces or brackets inside. Anything else from a
 // stored message, such as a line break, is dropped rather than copied into our headers.
 const MSG_ID = /<[!-;=?-~]{1,250}>/g;
@@ -122,7 +129,8 @@ export async function deliver(providers, credentials, message, idempotencyKey, f
 }
 
 // Browsers mark cross-site requests with Sec-Fetch-Site and send Origin with every POST. A request with neither is not from a
-// web page, so it must carry the password itself: a session cookie alone never sends mail.
+// web page, so it must carry the password itself: a session cookie alone never sends mail. With MAIL_SITE_URL set, only
+// that origin counts; without it, the request's own origin or Host header (which a proxy may rewrite).
 function sameOrigin(req, setting) {
   const site = req.headers.get('sec-fetch-site');
   if (site && site !== 'same-origin') return false;
@@ -131,9 +139,17 @@ function sameOrigin(req, setting) {
   let host = '', configured = '';
   try { host = new URL(origin).host; } catch { return false; }
   try { configured = new URL(setting('MAIL_SITE_URL')).origin; } catch { /* Unset: compare with the request only. */ }
-  return origin === new URL(req.url).origin || origin === configured || host === req.headers.get('host');
+  if (configured && configured !== 'null') return origin === configured;
+  return origin === new URL(req.url).origin || host === req.headers.get('host');
 }
 
+// The provider has answered but the record could not be updated. The reserved record stays pending, so a repeat with the
+// same key returns it and never sends again.
+const UNSAVED = {
+  sent: 'The message was sent, but its record could not be saved. Sending again with the same key is safe: it will not send twice.',
+  unknown: 'The provider did not confirm the message, and its record could not be saved. It may have been sent. Sending again with the same key will not send twice.',
+  failed: 'The provider refused the message, so nothing was sent. Its record could not be saved.',
+};
 const OUTCOMES = {
   sent: [200, ''],
   pending: [202, 'This message was submitted, but its result was not saved. Check Sent before sending it again.'],
@@ -287,20 +303,31 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
       throw error;
     }
     const result = await deliver(usable, credentials, sent, id, fetch);
-    const saved = await finish(s, id, { ...result, updatedAt: now() });
     record({ sent: 'mail_sent', failed: 'send_failed', unknown: 'send_unknown' }[result.status], 'reader', { actor: principal.actor });
+    let saved;
+    try { saved = await finish(s, id, { ...result, updatedAt: now() }); }
+    catch {
+      record('storage_unavailable', 'reader');
+      return json({ error: UNSAVED[result.status], record: { id, status: result.status } }, 503);
+    }
     return outcome(saved ?? { ...entry, ...result });
   }
 
-  /** Only a copy From our own address, with a DMARC pass, that matches an unclaimed record sent within the hour (same
-   * subject, To and Cc, and text) leaves the inbox. Anything else is ordinary mail, so there is no way to forge a Sent entry. */
+  /** A copy leaves the inbox only if the provider parsed exactly one From address, equal to ours (display names are never
+   * read), DMARC passed for our own domain, and it matches an unclaimed record sent within the hour: same subject, parsed To
+   * and Cc, and text. Anything else, including mail stored without parsed addresses, is ordinary inbox mail. */
   async function claimCopy(s, item) {
     const config = sendSettings(setting);
-    if (!config || config.invalid || item.auth?.dmarc !== 'pass') return false;
-    const senders = addressesIn(item.from);
+    const from = item.addresses?.from;
+    if (!config || config.invalid || item.auth?.dmarc !== 'pass' || !Array.isArray(from) || from.length !== 1 ||
+        from[0].toLowerCase() !== config.address.toLowerCase()) return false;
+    // mailauth reports the organizational domain of the From header, so ours or a parent of ours, at a dot.
+    const domain = config.address.slice(config.address.lastIndexOf('@') + 1).toLowerCase();
+    const dmarc = typeof item.dmarcDomain === 'string' ? item.dmarcDomain : '';
+    if (!dmarc.includes('.') || (domain !== dmarc && !domain.endsWith('.' + dmarc))) return false;
     const delivered = single(item.messageId);
-    if (senders.length !== 1 || senders[0].toLowerCase() !== config.address.toLowerCase() || !delivered) return false;
-    const match = matchKey(item.subject, [...addressesIn(item.to), ...addressesIn(item.cc)], item.text);
+    if (!delivered) return false;
+    const match = matchKey(item.subject, [...(item.addresses.to ?? []), ...(item.addresses.cc ?? [])], item.text);
     const at = now();
     let claimed = false;
     await updateIndex(s, (list) => {

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { createInbox } from '../src/inbox.mjs';
 import { oidcSettings, SESSION_COOKIE } from '../src/oidc.mjs';
-import { addressesIn, deliver, sendSettings } from '../src/outgoing.mjs';
+import { addressesIn, deliver, replyAddresses, sendSettings } from '../src/outgoing.mjs';
 import { createPostgresStore } from '../src/postgres-store.mjs';
 import { memoryStore } from './memory-store.mjs';
 
@@ -12,6 +12,9 @@ const KEY = 're_fictional_test_key_0123456789';
 const SITE = 'https://example.com';
 const DAY = 86_400_000;
 const BASE = { MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret', MAIL_SEND_FROM: 'Morgan <hello@example.com>' };
+// Forward Email reports mailauth's DMARC result, whose header.from is the organizational domain of the From header.
+const dmarcPass = (domain = 'example.com') => ({ status: { result: 'pass', header: { from: domain } } });
+const one = (address, name) => ({ value: [{ address, ...(name ? { name } : {}) }] });
 
 function setup(overrides = {}, reply = (n) => Response.json({ id: 'provider-' + n })) {
   const store = memoryStore();
@@ -124,6 +127,11 @@ test('only the inbox page, or a script holding the password, can send; readers c
   assert.equal((await t.send({}, { headers: { Origin: null, 'Sec-Fetch-Site': null } })).status, 200);
   assert.equal((await t.send({}, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
   assert.equal(t.calls.length, 1);
+  // With MAIL_SITE_URL set, only that origin counts, even when the request or Host says otherwise (a proxy may rewrite Host).
+  const proxied = setup({ MAIL_SITE_URL: 'https://inbox.example.org' });
+  assert.equal((await proxied.send({}, { headers: { Origin: SITE } })).status, 403);
+  assert.equal((await proxied.send({}, { headers: { Origin: 'https://evil.example', Host: 'evil.example' } })).status, 403);
+  assert.equal((await proxied.send({}, { headers: { Origin: 'https://inbox.example.org' } })).status, 200);
 
   // Identity provider sessions: a reader can list Sent but not send; an admin can send from the inbox page only.
   const oidc = { MAIL_OIDC_ENABLED: 'true', MAIL_SITE_URL: SITE, MAIL_OIDC_ISSUER: 'https://idp.example.org', MAIL_OIDC_CLIENT_ID: 'inbox',
@@ -282,8 +290,8 @@ test('replies and follow-ups thread on the IDs recipients saw', async () => {
   let follow = (await t.send({ review: true, inReplyTo: record.id })).data.message;
   assert.equal(follow.headers['In-Reply-To'], record.messageId);
   // The copy brings the ID that delivery assigned; follow-ups then reply to it and reference both.
-  await t.receive({ messageId: '<ses-1@delivery.example.test>', from: 'Morgan <hello@example.com>', to: 'alex@example.org', recipients: ['hello@example.com'],
-    subject: 'Re: Plans', text: 'Sounds good.\n', dmarc: { status: { result: 'pass' } } });
+  await t.receive({ messageId: '<ses-1@delivery.example.test>', from: one('hello@example.com', 'Morgan'), to: one('alex@example.org'), recipients: ['hello@example.com'],
+    subject: 'Re: Plans', text: 'Sounds good.\n', dmarc: dmarcPass() });
   follow = (await t.send({ review: true, inReplyTo: record.id })).data.message;
   assert.deepEqual(follow.headers, { 'In-Reply-To': '<ses-1@delivery.example.test>',
     References: `<root@example.org> <mid@example.org> <orig@example.org> ${record.messageId} <ses-1@delivery.example.test>` });
@@ -305,12 +313,21 @@ test('the returning Bcc copy records the delivered Message-ID; nothing else can 
   const { record } = (await t.send({ to: 'Alex <alex@example.org>', cc: 'riley@example.org', subject: 'Plans', text: 'Line one  \nLine two\n' })).data;
   const copy = { messageId: '<ses-1@delivery.example.test>', from: { value: [{ name: 'Morgan', address: 'HELLO@example.com' }] },
     to: { value: [{ address: 'alex@example.org' }] }, cc: { value: [{ name: 'Riley', address: 'riley@example.org' }] }, recipients: ['hello@example.com'],
-    subject: 'Plans', text: 'Line one\r\nLine two\r\n', spf: { result: 'pass' }, dkim: { result: 'pass' }, dmarc: { status: { result: 'pass' } } };
+    subject: 'Plans', text: 'Line one\r\nLine two\r\n', spf: { result: 'pass' }, dkim: { result: 'pass' }, dmarc: dmarcPass() };
   const spoofs = [
-    { ...copy, dmarc: { status: { result: 'fail' } } }, { ...copy, dmarc: undefined }, { ...copy, from: 'Morgan <other@example.com>' },
-    { ...copy, from: '"hello@example.com" <attacker@example.net>' }, { ...copy, from: 'hello@example.com, attacker@example.net' },
-    { ...copy, subject: 'Plans!' }, { ...copy, cc: undefined }, { ...copy, to: 'alex@example.org, extra@example.org' }, { ...copy, text: 'Line one\nLine 2' },
-    { ...copy, messageId: undefined }, { ...copy, messageId: '<ses-1@delivery.example.test>\r\nX: 1' },
+    { ...copy, dmarc: { status: { result: 'fail', header: { from: 'example.com' } } } }, { ...copy, dmarc: undefined },
+    // DMARC passed, but for a domain the sender controls, or without saying for which domain.
+    { ...copy, dmarc: dmarcPass('evil.example') }, { ...copy, dmarc: dmarcPass('ample.com') }, { ...copy, dmarc: { status: { result: 'pass' } } },
+    // A display name that looks like our address never counts; only the parsed address does.
+    { ...copy, from: one('attacker@evil.example', '<hello@example.com>'), dmarc: dmarcPass('evil.example') },
+    { ...copy, from: one('attacker@evil.example', '=?utf-8?q?=3Chello=40example.com=3E?='), dmarc: dmarcPass('evil.example') },
+    { ...copy, from: one('other@example.com', 'hello@example.com') },
+    { ...copy, from: { value: [{ address: 'hello@example.com' }, { address: 'attacker@evil.example' }] } },
+    // Unparsed text, as stored by older versions, never matches.
+    { ...copy, from: 'Morgan <hello@example.com>' }, { ...copy, to: 'alex@example.org', cc: 'riley@example.org' },
+    { ...copy, to: one('other@example.net', '<alex@example.org>') },
+    { ...copy, subject: 'Plans!' }, { ...copy, cc: undefined }, { ...copy, to: { value: [{ address: 'alex@example.org' }, { address: 'extra@example.org' }] } },
+    { ...copy, text: 'Line one\nLine 2' }, { ...copy, messageId: undefined }, { ...copy, messageId: '<ses-1@delivery.example.test>\r\nX: 1' },
   ];
   for (const [n, spoof] of spoofs.entries()) assert.equal((await t.receive({ ...spoof, messageId: spoof.messageId && spoof.messageId.replace('ses-1', 'spoof-' + n) })).status, 200);
   assert.equal((await t.inbox()).length, spoofs.length, 'every near match is ordinary mail');
@@ -344,6 +361,63 @@ test('the returning Bcc copy records the delivered Message-ID; nothing else can 
   const off = setup({ MAIL_SEND_FROM: '' });
   await off.receive(copy);
   assert.equal((await off.inbox()).length, 1);
+  // A subdomain sender: mailauth reports the organizational domain.
+  const sub = setup({ MAIL_SEND_FROM: 'hello@mail.example.com' });
+  await sub.send({ subject: 'Plans', text: 'Line one\nLine two', to: 'alex@example.org', cc: 'riley@example.org' });
+  await sub.receive({ ...copy, from: one('hello@mail.example.com') });
+  assert.equal((await sub.sent()).items[0].deliveredMessageId, '<ses-1@delivery.example.test>');
+});
+
+test('a forged copy cannot confirm an unconfirmed send, whether or not the Bcc copy is on', async () => {
+  for (const copySelf of ['on', 'off']) {
+    const t = setup({ MAIL_SEND_COPY_SELF: copySelf }, () => Response.json({}, { status: 500 }));
+    await t.send({ subject: 'Plans', text: 'Line one', to: 'alex@example.org' });
+    for (const name of ['<hello@example.com>', '=?utf-8?q?=3Chello=40example.com=3E?=', '=?UTF-8?B?PGhlbGxvQGV4YW1wbGUuY29tPg==?=']) {
+      const forged = { messageId: '<forged-' + name.length + '@evil.example>', from: one('attacker@evil.example', name), to: one('alex@example.org'),
+        subject: 'Plans', text: 'Line one', dmarc: dmarcPass('evil.example') };
+      assert.equal((await t.receive(forged)).status, 200);
+    }
+    const [entry] = (await t.sent()).items;
+    assert.deepEqual([entry.status, entry.deliveredMessageId], ['unknown', undefined], copySelf);
+    assert.equal((await t.inbox()).length, 3, 'forged copies are ordinary mail');
+  }
+});
+
+test('Reply goes to the parsed Reply-To or From address, never to an address-like display name', async () => {
+  const t = setup();
+  await t.receive({ messageId: '<f1@evil.example>', from: one('attacker@evil.example', '<hello@example.com>'), subject: 'Forged name', text: 'x' });
+  await t.receive({ messageId: '<f2@evil.example>', from: one('attacker@evil.example', '=?utf-8?q?=3Chello=40example.com=3E?='), subject: 'Encoded name', text: 'x' });
+  await t.receive({ messageId: '<r1@example.org>', from: one('alex@example.org', 'Alex'), replyTo: { value: [{ name: '<boss@example.org>', address: 'replies@example.org' }, { address: 'team@example.org' }] }, subject: 'Reply-To', text: 'x' });
+  const open = async (subject) => (await t.call('/api/messages/' + (await t.inbox()).find((m) => m.subject === subject).id)).data;
+  assert.equal(replyAddresses(await open('Forged name')), 'attacker@evil.example');
+  assert.equal(replyAddresses(await open('Encoded name')), 'attacker@evil.example');
+  assert.equal(replyAddresses(await open('Reply-To')), 'replies@example.org, team@example.org');
+  // Messages stored before addresses were parsed get an empty To rather than a guess from the display text.
+  assert.equal(replyAddresses({ from: '<hello@example.com> <attacker@evil.example>' }), '');
+  const page = await (await t.call('')).data;
+  assert.ok(page.includes(String(replyAddresses)), 'the reader uses the same function');
+});
+
+test('when the record cannot be saved after the provider answers, the reply says what happened and a repeat never resends', async () => {
+  let breakIndex = false;
+  const t = setup();
+  const set = t.store.setJSON;
+  t.store.setJSON = async (key, ...args) => {
+    if (breakIndex && key === 'sent/index') throw new Error('private storage detail');
+    if (key.startsWith('sent/sent-')) breakIndex = true;
+    return set(key, ...args);
+  };
+  const key = 'unsaved-key-0123456789';
+  const response = await t.send({ key });
+  assert.equal(response.status, 503);
+  assert.match(response.data.error, /^The message was sent, but its record could not be saved\. Sending again with the same key is safe/);
+  assert.deepEqual(t.events.map((e) => e.event), ['mail_sent', 'storage_unavailable']);
+  breakIndex = false;
+  t.store.setJSON = set;
+  const again = await t.send({ key });
+  assert.deepEqual([again.status, again.data.duplicate, again.data.record.status], [202, true, 'pending']);
+  assert.equal(t.calls.length, 1);
+  assertKeyKept(t);
 });
 
 test('PostgreSQL keeps sent records in its state table with versioned writes; received mail keys stay off that path', async () => {
