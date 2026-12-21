@@ -13,8 +13,12 @@ const mailData = new Map([
 ]);
 let storageRevision = 0;
 const mailVersions = new Map([...mailData.keys()].map((key) => [key, String(++storageRevision)]));
+// The mail provider is mocked: a send from these checks never leaves this process.
+const sends = [];
 const inbox = createInbox({
-  setting: (key) => ({ MAIL_PASSWORD: 'browser-test-password', MAIL_HOOK_SECRET: 'browser-test-hook', MAIL_DOMAIN: 'example.com', MAIL_LABEL: 'Example Mail' })[key] || '',
+  fetch: async (url, init) => { sends.push({ url, key: init.headers.Authorization, ...JSON.parse(init.body) }); return Response.json({ id: 'fictional-provider-id' }); },
+  setting: (key) => ({ MAIL_PASSWORD: 'browser-test-password', MAIL_HOOK_SECRET: 'browser-test-hook', MAIL_DOMAIN: 'example.com', MAIL_LABEL: 'Example Mail',
+    MAIL_SEND_FROM: 'Morgan <hello@example.com>' })[key] || '',
   store: () => ({
     get: async (key) => structuredClone(mailData.get(key)),
     getWithMetadata: async (key) => mailData.has(key) ? { data: structuredClone(mailData.get(key)), etag: mailVersions.get(key) } : null,
@@ -37,7 +41,10 @@ const files = new Map([
 ]);
 const server = createServer(async (req, res) => {
   if (req.url.startsWith('/mail')) {
-    const response = await inbox(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers }));
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? Buffer.concat(chunks) : undefined;
+    const response = await inbox(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers, ...(body ? { body } : {}) }));
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
     return;
@@ -97,6 +104,18 @@ try {
   assert.equal(await page.locator('.message-list .item').count(), 1);
   await page.getByRole('checkbox', { name: 'Has attachments' }).uncheck();
   assert.equal(await page.locator('.message-list .item').count(), 3);
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await page.getByRole('textbox', { name: 'To' }).fill('Sam <sam@example.net>');
+  await page.getByRole('textbox', { name: 'Subject' }).fill('Hello');
+  await page.getByRole('textbox', { name: 'Message' }).fill('A fictional draft.');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByText('To: sam@example.net', { exact: true }).waitFor();
+  await page.getByText('This is a demonstration: Send never sends anything.').waitFor();
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await page.getByText('Nothing was sent. This demonstration never sends mail.').waitFor();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'Message' }).inputValue(), 'A fictional draft.');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.deepEqual(outbound, [], 'mail HTML cannot load remote content');
   assert.deepEqual(errors, [], 'the demo has no browser errors');
   await page.close();
@@ -157,6 +176,47 @@ try {
   await live.getByRole('button', { name: 'Delete', exact: true }).click();
   await live.getByRole('heading', { name: 'Example Mail inbox (2)', exact: true }).waitFor();
 
+  // Reply with the sender's own Resend key: review first, then send. The key is kept only for this tab.
+  await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
+  await live.getByRole('button', { name: 'Reply', exact: true }).click();
+  assert.equal(await live.getByRole('textbox', { name: 'To' }).inputValue(), 'alex@example.org');
+  assert.equal(await live.getByRole('textbox', { name: 'Subject' }).inputValue(), 'Re: Your new inbox is ready');
+  assert.equal(await live.evaluate(() => document.activeElement.tagName), 'TEXTAREA', 'a prefilled reply starts in the message');
+  await live.getByRole('textbox', { name: 'Message' }).fill('Thanks, Alex.');
+  await live.getByRole('button', { name: 'Review', exact: true }).click();
+  await live.getByRole('heading', { name: 'Review before sending' }).waitFor();
+  assert.equal(await live.evaluate(() => document.activeElement.textContent), 'Review before sending');
+  await live.getByText('From: Morgan <hello@example.com>', { exact: true }).waitFor();
+  await live.getByText('In reply to: Your new inbox is ready', { exact: true }).waitFor();
+  await live.getByRole('button', { name: 'Send', exact: true }).click();
+  await live.getByText('Paste your Resend API key. It starts with re_.', { exact: true }).waitFor();
+  assert.equal(sends.length, 0);
+  await live.getByRole('textbox', { name: 'Your Resend API key' }).fill('re_fictional_browser_key_0123');
+  await live.getByRole('button', { name: 'Send', exact: true }).click();
+  await live.getByText('Sent.', { exact: true }).waitFor();
+  await live.locator('.reader').getByRole('heading', { name: 'Re: Your new inbox is ready', exact: true }).waitFor();
+  assert.equal(sends.length, 1);
+  assert.deepEqual([sends[0].url, sends[0].key, sends[0].to, sends[0].subject, sends[0].text, sends[0].bcc],
+    ['https://api.resend.com/emails', 'Bearer re_fictional_browser_key_0123', ['alex@example.org'], 'Re: Your new inbox is ready', 'Thanks, Alex.', ['hello@example.com']]);
+  assert.equal(await live.locator('.message-list .item').count(), 1, 'the Sent list shows the record');
+  assert.equal(await live.evaluate(() => sessionStorage.getItem('mail-send-key')), 're_fictional_browser_key_0123');
+  assert.equal(await live.evaluate(() => localStorage.getItem('mail-send-key')), null, 'kept for this tab only unless remembered');
+  assert.ok(!JSON.stringify([...mailData]).includes('re_fictional_browser_key'), 'the key is not stored on the server');
+  await live.getByRole('button', { name: 'Compose', exact: true }).click();
+  await live.getByRole('textbox', { name: 'To' }).fill('sam@example.net');
+  await live.getByRole('textbox', { name: 'Subject' }).fill('Hello');
+  await live.getByRole('textbox', { name: 'Message' }).fill('Hi Sam.');
+  await live.getByRole('button', { name: 'Review', exact: true }).click();
+  await live.getByText('Sending with the Resend key saved in this tab.', { exact: false }).waitFor();
+  await live.getByRole('button', { name: 'Forget key', exact: true }).click();
+  assert.equal(await live.evaluate(() => sessionStorage.getItem('mail-send-key')), null);
+  await live.getByRole('textbox', { name: 'Your Resend API key' }).waitFor();
+  await live.getByRole('button', { name: 'Edit', exact: true }).click();
+  await live.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await live.getByRole('button', { name: 'Inbox', exact: true }).click();
+  await live.getByRole('button', { name: /Notes from our project review/ }).waitFor();
+  assert.equal(sends.length, 1);
+
   await live.getByRole('button', { name: 'Lock', exact: true }).click();
   await live.getByRole('button', { name: 'Open inbox', exact: true }).waitFor();
   assert.equal(await live.evaluate(() => sessionStorage.getItem('mail-password')), null);
@@ -216,7 +276,7 @@ try {
   } finally {
     await dev.close();
   }
-  console.log('Browser checks passed: demo, search, attachments, mobile layout, HTML isolation, authentication, setup status, late responses, retry, delete, lock and IdP sign-in with roles.');
+  console.log('Browser checks passed: demo, search, attachments, mobile layout, HTML isolation, authentication, setup status, late responses, retry, delete, compose and send, lock and IdP sign-in with roles.');
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

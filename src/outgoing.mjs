@@ -1,0 +1,331 @@
+// Optional sending, off unless MAIL_SEND_FROM is set. Bring your own key: each send carries the sender's own provider key,
+// which is used for that one request and never stored, logged or returned. Design and limits: docs/setup.md#send-mail-optional.
+import { createHash, randomUUID } from 'node:crypto';
+import { InvalidMail, readBody } from './incoming.mjs';
+import { line, updateIndex, wellFormed, writeJSON } from './mail-store.mjs';
+import { json, noStore } from './security.mjs';
+
+export const MAX_RECIPIENTS = 10;
+const MAX_SEND_BYTES = 256_000, MAX_SUBJECT = 300, MAX_TEXT = 100_000, MAX_REFERENCES = 20;
+const SENT_INDEX = 'sent/index', SENT_LIST = 1000, DAY_MS = 86_400_000, COPY_WINDOW_MS = 3_600_000;
+const PROVIDER_DEADLINE_MS = 8_000;
+
+const ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
+const ADDRESS = new RegExp(`^${ATOM}(?:\\.${ATOM})*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})$`);
+/** Plain ASCII addresses only: no quoted local parts, comments or international addresses. */
+export const isAddress = (value) => typeof value === 'string' && value.length <= 254 && value.indexOf('@') <= 64 && ADDRESS.test(value);
+
+/** Splits an address list at commas or semicolons outside quotes and angle brackets, and keeps what is inside <...>.
+ * Tokens are not validated. The reader page runs this same function to prefill replies. */
+export function addressesIn(value) {
+  const found = [];
+  let part = '', quoted = false, angle = false;
+  const flush = () => {
+    const inside = /<([^<>]*)>/.exec(part);
+    const token = (inside ? inside[1] : part).trim();
+    if (token) found.push(token);
+    part = '';
+  };
+  for (const c of String(value || '')) {
+    if ((c === ',' || c === ';') && !quoted && !angle) { flush(); continue; }
+    if (c === '"' && !angle) quoted = !quoted;
+    else if (c === '<' && !quoted) angle = true;
+    else if (c === '>' && !quoted) angle = false;
+    part += c;
+  }
+  flush();
+  return found;
+}
+
+// Message-IDs as they may appear in headers: printable ASCII without spaces or brackets inside. Anything else from a
+// stored message, such as a line break, is dropped rather than copied into our headers.
+const MSG_ID = /<[!-;=?-~]{1,250}>/g;
+const messageIds = (value) => [value].flat(2).filter((v) => typeof v === 'string').flatMap((v) => v.match(MSG_ID) ?? []);
+const single = (value) => typeof value === 'string' && /^<[!-;=?-~]{1,250}>$/.test(value.trim()) ? value.trim() : '';
+
+const HEADER_UNSAFE = /[\p{Cc}\u2028\u2029]/u;
+const TEXT_UNSAFE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+/** Same subject, recipients and body, after the changes mail transport makes (line endings, folding, trailing spaces). */
+export function matchKey(subject, recipients, text) {
+  const people = [...new Set(recipients.map((a) => a.toLowerCase()))].sort();
+  const body = String(text).normalize('NFC').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trimEnd()).join('\n').trim();
+  return createHash('sha256').update(JSON.stringify([String(subject).normalize('NFC').replace(/\s+/g, ' ').trim(), people, body])).digest('hex').slice(0, 32);
+}
+
+/** null when sending is off; { invalid: SETTING_NAME } when misconfigured. Setting values are never echoed. */
+export function sendSettings(setting) {
+  const value = setting('MAIL_SEND_FROM').trim();
+  if (!value) return null;
+  const named = /^([^<>",;\\\p{Cc}\u2028\u2029]{0,78}?)\s*<([^<>\s]+)>$/u.exec(value);
+  const address = named ? named[2] : value;
+  // Only the inbox's own address: with MAIL_DOMAIN set, the From domain must be it or one of its subdomains.
+  const domain = setting('MAIL_DOMAIN').trim().toLowerCase();
+  const own = address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+  if (!isAddress(address) || (domain && own !== domain && !own.endsWith('.' + domain))) return { invalid: 'MAIL_SEND_FROM' };
+  const limit = setting('MAIL_SEND_DAILY_LIMIT').trim() || '20';
+  if (!/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 500) return { invalid: 'MAIL_SEND_DAILY_LIMIT' };
+  const copy = setting('MAIL_SEND_COPY_SELF').trim().toLowerCase() || 'on';
+  if (copy !== 'on' && copy !== 'off') return { invalid: 'MAIL_SEND_COPY_SELF' };
+  const name = named?.[1].trim();
+  return { from: name ? `${name} <${address}>` : address, address, dailyLimit: Number(limit), copySelf: copy === 'on' };
+}
+
+// Failures before a connection exists: the provider never saw the request, so the next provider cannot cause a duplicate.
+const NOT_CONNECTED = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID']);
+const notConnected = (error) => NOT_CONNECTED.has(error?.cause?.code) || NOT_CONNECTED.has(error?.cause?.cause?.code);
+
+/** In order. A provider is used only when the request carries its credential. Resend's API does not accept browser
+ * requests, so the inbox relays the call; its Idempotency-Key makes a repeated request return the first result. */
+export const PROVIDERS = [{
+  name: 'resend',
+  credential: /^re_[A-Za-z0-9_-]{8,250}$/,
+  async send({ message, credential, idempotencyKey, fetch }) {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(PROVIDER_DEADLINE_MS),
+      headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ from: message.from, to: message.to, ...(message.cc.length && { cc: message.cc }),
+        ...(message.bcc.length && { bcc: message.bcc }), subject: message.subject, text: message.text, headers: message.headers }),
+    });
+    let data = null;
+    try { data = await response.json(); } catch { /* The status alone decides the outcome. */ }
+    return { status: response.status, id: data?.id, name: data?.name, message: data?.message };
+  },
+}];
+
+/** sent: accepted. A definite refusal (no connection, or a 4xx other than 408 and 409) moves on to the next provider;
+ * failed means every provider refused. unknown (timeout, dropped connection, 5xx, 408, 409) stops at once and is never
+ * retried automatically, because the provider may have accepted the message. */
+export async function deliver(providers, credentials, message, idempotencyKey, fetch) {
+  const attempts = [];
+  for (const provider of providers) {
+    const credential = credentials[provider.name];
+    if (!credential) continue;
+    const clean = (text) => line(String(text ?? ''), 200).split(credential).join('[key]').replace(/\bre_[A-Za-z0-9_-]{8,}/g, '[key]');
+    let attempt;
+    try {
+      const r = await provider.send({ message, credential, idempotencyKey, fetch });
+      const outcome = r.status >= 200 && r.status < 300 ? 'sent' : r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 409 ? 'rejected' : 'unknown';
+      const name = typeof r.name === 'string' && /^[a-z_]{1,64}$/.test(r.name) ? r.name : 'http_' + r.status;
+      attempt = { provider: provider.name, outcome, http: r.status,
+        ...(outcome === 'sent' ? { providerId: typeof r.id === 'string' ? clean(r.id) : '' } : { error: name + (r.message ? ': ' + clean(r.message) : '') }) };
+    } catch (error) {
+      const outcome = notConnected(error) ? 'rejected' : 'unknown';
+      attempt = { provider: provider.name, outcome, error: outcome === 'rejected' ? 'not_connected' : error?.name === 'TimeoutError' ? 'timeout' : 'network' };
+    }
+    attempts.push(attempt);
+    if (attempt.outcome !== 'rejected') break;
+  }
+  const last = attempts.at(-1) ?? { outcome: 'rejected', provider: '', error: 'no_provider' };
+  return { status: last.outcome === 'rejected' ? 'failed' : last.outcome, provider: last.provider, providerId: last.providerId ?? '', error: last.error ?? '', attempts };
+}
+
+// Browsers mark cross-site requests with Sec-Fetch-Site and send Origin with every POST. A request with neither is not from a
+// web page, so it must carry the password itself: a session cookie alone never sends mail.
+function sameOrigin(req, setting) {
+  const site = req.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin') return false;
+  const origin = req.headers.get('origin');
+  if (!origin) return !site && req.headers.has('authorization');
+  let host = '', configured = '';
+  try { host = new URL(origin).host; } catch { return false; }
+  try { configured = new URL(setting('MAIL_SITE_URL')).origin; } catch { /* Unset: compare with the request only. */ }
+  return origin === new URL(req.url).origin || origin === configured || host === req.headers.get('host');
+}
+
+const OUTCOMES = {
+  sent: [200, ''],
+  pending: [202, 'This message was submitted, but its result was not saved. Check Sent before sending it again.'],
+  unknown: [202, 'The provider did not confirm this message. It may have been sent: check Sent before sending it again.'],
+  failed: [502, 'The provider refused this message, so nothing was sent.'],
+};
+function outcome(entry, duplicate = false) {
+  const [status, text] = OUTCOMES[entry.status] ?? OUTCOMES.unknown;
+  const body = { record: entry, duplicate };
+  if (entry.status === 'failed') body.error = text + (entry.error ? ' (' + entry.error + ')' : '');
+  else if (text) body.notice = text;
+  return json(body, status);
+}
+
+/** Sent records: sent/<id> holds what was sent and never changes; sent/index holds every record's status, updated by
+ * compare-and-swap, and is the source of the daily limit. Both live in the same store as the mail. */
+export function createSender({ store, setting, now, fetch, providers = PROVIDERS }) {
+  async function find(s, id) {
+    const [content, list] = await Promise.all([s.get('sent/' + id, { type: 'json' }), s.get(SENT_INDEX, { type: 'json' })]);
+    const entry = (list ?? []).find((e) => e.id === id);
+    return content || entry ? { ...entry, ...content } : null;
+  }
+
+  async function parentOf(s, id) {
+    if (id == null || id === '') return null;
+    if (typeof id !== 'string' || !/^[a-z0-9-]{10,40}$/.test(id)) throw new InvalidMail('inReplyTo must be the ID of a stored message.');
+    let subject, inReplyTo, references;
+    if (id.startsWith('sent-')) {
+      // A follow-up to our own message: recipients saw the delivered Message-ID, which can differ from the one we generated.
+      const sent = await find(s, id);
+      if (!sent) throw new InvalidMail('The sent message to follow up was not found.', 404);
+      const own = [single(sent.messageId), single(sent.deliveredMessageId)].filter(Boolean);
+      ({ subject } = sent);
+      inReplyTo = own.at(-1);
+      references = [...messageIds(sent.headers?.References), ...own];
+    } else {
+      const m = await s.get('msg/' + id, { type: 'json' });
+      if (!m) throw new InvalidMail('The message to reply to was not found.', 404);
+      ({ subject } = m);
+      inReplyTo = single(m.messageId);
+      references = [...messageIds(m.references), inReplyTo].filter(Boolean);
+    }
+    // Keep the first ID (the start of the thread) and the most recent ones.
+    const refs = [...new Set(references)];
+    const kept = refs.length > MAX_REFERENCES ? [refs[0], ...refs.slice(1 - MAX_REFERENCES)] : refs;
+    return { id, subject: line(String(subject ?? ''), 200),
+      headers: { ...(inReplyTo && { 'In-Reply-To': inReplyTo }), ...(kept.length && { References: kept.join(' ') }) } };
+  }
+
+  function recipients(value, field) {
+    const list = value == null ? [] : Array.isArray(value) ? value : [value];
+    if (!list.every((v) => typeof v === 'string')) throw new InvalidMail(field + ' must be text.');
+    const found = list.flatMap(addressesIn);
+    // Name the position, not the value: whatever was typed is never echoed back.
+    found.forEach((address, i) => { if (!isAddress(address)) throw new InvalidMail(`${field} address ${i + 1} is not a valid email address. Separate addresses with commas.`); });
+    return found;
+  }
+
+  /** The exact message the review screen shows and the provider receives. */
+  async function draft(s, body, config) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InvalidMail('Send a JSON object.');
+    const seen = new Set();
+    const unique = (list) => list.filter((address) => {
+      const key = address.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const to = unique(recipients(body.to, 'To')), cc = unique(recipients(body.cc, 'Cc'));
+    if (!to.length) throw new InvalidMail('Add at least one To address.');
+    if (to.length + cc.length > MAX_RECIPIENTS) throw new InvalidMail(`Send to at most ${MAX_RECIPIENTS} addresses, To and Cc together.`);
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
+    if (!subject) throw new InvalidMail('Add a subject.');
+    if (subject.length > MAX_SUBJECT || HEADER_UNSAFE.test(subject) || subject !== wellFormed(subject)) throw new InvalidMail(`The subject must be one line of at most ${MAX_SUBJECT} characters.`);
+    const text = typeof body.text === 'string' ? body.text : '';
+    if (!text.trim()) throw new InvalidMail('Write a message.');
+    if (text.length > MAX_TEXT || TEXT_UNSAFE.test(text) || text !== wellFormed(text)) throw new InvalidMail(`The message must be plain text of at most ${MAX_TEXT} characters, without control characters.`);
+    const parent = await parentOf(s, body.inReplyTo);
+    // A copy to our own address comes back through the webhook with the Message-ID recipients see (claimCopy).
+    const bcc = config.copySelf && !seen.has(config.address.toLowerCase()) ? [config.address] : [];
+    return { from: config.from, to, cc, bcc, subject, text, inReplyTo: parent?.id ?? null, replyingTo: parent?.subject ?? '', headers: parent?.headers ?? {} };
+  }
+
+  async function finish(s, id, change) {
+    let saved = null;
+    await updateIndex(s, (list) => {
+      const i = list.findIndex((e) => e.id === id);
+      if (i < 0) return list;
+      const next = [...list];
+      // A copy that came back first has already proved delivery.
+      saved = next[i] = { ...list[i], ...change, ...(list[i].deliveredMessageId && { status: 'sent' }) };
+      return next;
+    }, SENT_INDEX);
+    return saved;
+  }
+
+  async function send(req, principal, record) {
+    const config = sendSettings(setting);
+    if (!config || config.invalid) throw new InvalidMail(config ? `Sending is off until ${config.invalid} is valid.` : 'Sending is not configured. Set MAIL_SEND_FROM to turn it on.', 501);
+    if (!sameOrigin(req, setting)) {
+      record('access_denied', 'reader', { actor: principal.actor, reason: 'origin' });
+      throw new InvalidMail('Send from the inbox page.', 403);
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type') || '')) throw new InvalidMail('Use application/json.', 415);
+    let body;
+    try { body = JSON.parse((await readBody(req, MAX_SEND_BYTES, 'The message is too large to send.'))?.toString('utf8')); }
+    catch (error) { if (error instanceof InvalidMail) throw error; throw new InvalidMail('Send a JSON object.'); }
+    const s = store();
+    const message = await draft(s, body, config);
+    if (body.review === true) return json({ message });
+
+    // Bring your own key: only this request uses it. It is kept out of every record, response and log.
+    const credentials = body.credentials && typeof body.credentials === 'object' ? body.credentials : {};
+    const usable = providers.filter((p) => typeof credentials[p.name] === 'string' && credentials[p.name]);
+    if (!usable.length) throw new InvalidMail('Paste your Resend API key to send. It starts with re_.');
+    if (usable.some((p) => !p.credential.test(credentials[p.name]))) throw new InvalidMail('That is not a Resend API key. It starts with re_.');
+
+    // The client sends the same key when it repeats a send, so a repeat returns the first record instead of sending twice.
+    const key = body.key ?? randomUUID();
+    if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new InvalidMail('key must be 16 to 128 letters, digits, - or _.');
+    const id = 'sent-' + createHash('sha256').update(key).digest('hex').slice(0, 24);
+    const at = now();
+    const match = matchKey(message.subject, [...message.to, ...message.cc], message.text);
+    const messageId = `<${randomUUID()}@${config.address.slice(config.address.lastIndexOf('@') + 1)}>`;
+    const headers = { 'Message-ID': messageId, ...message.headers };
+    const entry = { id, createdAt: at, status: 'pending', to: message.to, cc: message.cc, subject: line(message.subject, 200), messageId, inReplyTo: message.inReplyTo, match };
+    let existing = null, wait = 0;
+    // Reserve the record before calling the provider; the same compare-and-swap counts the limit, so racing sends cannot pass it.
+    await updateIndex(s, (list) => {
+      existing = list.find((e) => e.id === id) ?? null;
+      wait = 0;
+      if (existing) return list;
+      const recent = list.filter((e) => e.createdAt > at - DAY_MS);
+      if (recent.length >= config.dailyLimit) { wait = Math.min(...recent.map((e) => e.createdAt)) + DAY_MS - at; return list; }
+      return [entry, ...list].slice(0, SENT_LIST);
+    }, SENT_INDEX);
+    if (existing) {
+      if (existing.match !== match || existing.inReplyTo !== message.inReplyTo) throw new InvalidMail('This send key was already used for a different message.', 409);
+      return outcome(existing, true);
+    }
+    if (wait) {
+      record('send_limited', 'reader', { actor: principal.actor });
+      return Response.json({ error: `The sending limit of ${config.dailyLimit} messages in 24 hours is reached. Try again later.` },
+        { status: 429, headers: { ...noStore, 'Retry-After': String(Math.max(1, Math.ceil(wait / 1000))) } });
+    }
+    const sent = { from: message.from, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject, text: message.text, headers };
+    try {
+      await writeJSON(s, 'sent/' + id, { id, createdAt: at, ...sent, messageId, inReplyTo: message.inReplyTo }, { onlyIfNew: true });
+    } catch (error) {
+      await finish(s, id, { status: 'failed', error: 'storage' }).catch(() => { /* Stays pending, which still counts and is never re-sent. */ });
+      throw error;
+    }
+    const result = await deliver(usable, credentials, sent, id, fetch);
+    const saved = await finish(s, id, { ...result, updatedAt: now() });
+    record({ sent: 'mail_sent', failed: 'send_failed', unknown: 'send_unknown' }[result.status], 'reader', { actor: principal.actor });
+    return outcome(saved ?? { ...entry, ...result });
+  }
+
+  /** Only a copy From our own address, with a DMARC pass, that matches an unclaimed record sent within the hour (same
+   * subject, To and Cc, and text) leaves the inbox. Anything else is ordinary mail, so there is no way to forge a Sent entry. */
+  async function claimCopy(s, item) {
+    const config = sendSettings(setting);
+    if (!config || config.invalid || item.auth?.dmarc !== 'pass') return false;
+    const senders = addressesIn(item.from);
+    const delivered = single(item.messageId);
+    if (senders.length !== 1 || senders[0].toLowerCase() !== config.address.toLowerCase() || !delivered) return false;
+    const match = matchKey(item.subject, [...addressesIn(item.to), ...addressesIn(item.cc)], item.text);
+    const at = now();
+    let claimed = false;
+    await updateIndex(s, (list) => {
+      // A provider retry of a copy that is already claimed.
+      claimed = list.some((e) => e.match === match && e.deliveredMessageId === delivered);
+      if (claimed) return list;
+      // The list is newest first; the oldest unclaimed match takes the copy.
+      const i = list.findLastIndex((e) => e.match === match && !e.deliveredMessageId && e.status !== 'failed' &&
+        at - e.createdAt >= -60_000 && at - e.createdAt <= COPY_WINDOW_MS);
+      if (i < 0) return list;
+      claimed = true;
+      const next = [...list];
+      next[i] = { ...list[i], status: 'sent', deliveredMessageId: delivered, deliveredAt: at, auth: item.auth };
+      return next;
+    }, SENT_INDEX);
+    return claimed;
+  }
+
+  async function list(s) {
+    const config = sendSettings(setting);
+    const items = (await s.get(SENT_INDEX, { type: 'json' })) ?? [];
+    const enabled = !!config && !config.invalid;
+    return { enabled, ...(enabled ? { from: config.from, dailyLimit: config.dailyLimit, copySelf: config.copySelf, maxRecipients: MAX_RECIPIENTS } : config ? { invalid: config.invalid } : {}),
+      sentLast24h: items.filter((e) => e.createdAt > now() - DAY_MS).length, items };
+  }
+
+  return { send, claimCopy, list, get: find };
+}

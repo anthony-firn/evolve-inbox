@@ -70,23 +70,23 @@ export function createPostgresStore(pool) {
       return (await pool.query('SELECT value FROM evolve_inbox_state WHERE key=$1', [key])).rows[0]?.value ?? null;
     },
     async getWithMetadata(key) {
-      if (!key.startsWith('security/auth/')) throw new TypeError('Only authentication state uses conditional writes');
+      if (!key.startsWith('security/auth/') && !key.startsWith('sent/')) throw new TypeError('Only authentication state and sent mail use conditional writes');
       const row = (await pool.query('SELECT value, revision FROM evolve_inbox_state WHERE key=$1', [key])).rows[0];
       return row ? { data: row.value, etag: String(row.revision) } : null;
     },
     async setJSON(key, value, conditions = {}) {
-      // Authentication reservations and sign-in sessions; mail goes through receiveMessage.
-      if (!key.startsWith('security/')) throw new TypeError('Use receiveMessage for mail');
+      // Authentication reservations, sign-in sessions and sent mail records; received mail goes through receiveMessage.
+      if (!key.startsWith('security/') && !key.startsWith('sent/')) throw new TypeError('Use receiveMessage for mail');
       if (conditions.onlyIfNew && conditions.onlyIfMatch) throw new TypeError('Conflicting write conditions');
       let result;
       if (conditions.onlyIfMatch) {
         result = await pool.query(`UPDATE evolve_inbox_state SET value=$2, revision=nextval('evolve_inbox_revision')
-          WHERE key=$1 AND revision::text=$3 RETURNING revision`, [key, JSON.stringify(value), conditions.onlyIfMatch]);
+          WHERE key=$1 AND revision::text=$3 RETURNING revision`, [key, jsonb(value), conditions.onlyIfMatch]);
       } else {
         const conflict = conditions.onlyIfNew ? 'DO NOTHING' :
           "DO UPDATE SET value=EXCLUDED.value, revision=nextval('evolve_inbox_revision')";
         result = await pool.query(`INSERT INTO evolve_inbox_state(key,value) VALUES($1,$2)
-          ON CONFLICT (key) ${conflict} RETURNING revision`, [key, JSON.stringify(value)]);
+          ON CONFLICT (key) ${conflict} RETURNING revision`, [key, jsonb(value)]);
       }
       return result.rowCount ? { modified: true, etag: String(result.rows[0].revision) } : { modified: false };
     },

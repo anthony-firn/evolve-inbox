@@ -27,7 +27,9 @@ Forward Email  -------------------------------->  handler  -->  or PostgreSQL (s
 - **Typed client.** A dependency-free Fetch client with TypeScript declarations, cancellation and typed errors, plus a CLI with JSON output. See [programmatic access](docs/client.md).
 - **Optional PostgreSQL.** A self-hosted Node.js server stores each message in one atomic row, with primary-key duplicate protection. [Docker Compose](#self-host-with-docker-compose-and-postgresql) runs it with PostgreSQL 17. See [docs/postgres.md](docs/postgres.md).
 
-Receive-only: sending, SMTP submission, IMAP and POP3 are not implemented. One owner and one shared password, unless you turn on [identity provider sign-in](#sign-in-with-your-identity-provider-optional).
+Receiving works out of the box. [Sending](#send-mail-optional) is optional and off by default: plain text through your own Resend account, reviewed before every send. SMTP submission, IMAP and POP3 are not implemented. One owner and one shared password, unless you turn on [identity provider sign-in](#sign-in-with-your-identity-provider-optional).
+
+Every inbox is its own node: your Netlify site, or your own Docker and PostgreSQL server, on your own domain. The project runs no shared service. It never stores anyone else's mail, and sending uses each person's own provider key.
 
 This is the inbox built for EvolveTech, extracted into a deployable Apache 2.0 project. The demo uses three fictional messages and reserved example domains. It is read only and makes no mailbox API requests. The live EvolveTech mailbox requires its own password.
 
@@ -71,6 +73,7 @@ What it does not do by default: the hook is authenticated by a secret in its URL
 - Preserves concurrent inbox updates and deduplicates retries that have a matching Message-ID, content and recipients.
 - Keeps the inbox password in the browser tab's session storage, with a Lock button to clear it.
 - Optionally signs people in through your identity provider (OpenID Connect), with reader and admin roles from their groups. Off by default.
+- Optionally sends plain-text mail and replies with your own Resend API key, with a review step, a daily limit, a Sent list and reply threading. Off by default.
 
 ## Try it locally
 
@@ -117,7 +120,7 @@ The reader and message API use `MAIL_PASSWORD`. Webhook delivery uses the indepe
 
 Index updates use conditional writes with bounded retries, and storage failures return HTTP 503 so the forwarding provider can retry. Retries with the same Message-ID, content and recipients reuse the original message and receipt time. Messages without a Message-ID cannot be reliably deduplicated. Existing storage remains readable without migration; writes to multiple objects are not a transaction.
 
-This is a small inbox. By default it has one shared password, no second factor and no account system. [Identity provider sign-in](#sign-in-with-your-identity-provider-optional) adds per-person accounts, MFA from your provider and roles. It has no outbound mail and no automated retention. Shared authentication reservations limit repeated reader guesses; bucket collisions and NAT can temporarily affect legitimate users. Search covers the loaded metadata, not full message bodies. Messages are not end-to-end encrypted: the forwarding provider and the hosting account can access them. Attachments are downloadable files, not malware-scanned by this app. It is not a replacement for a full mail platform.
+This is a small inbox. By default it has one shared password, no second factor and no account system. [Identity provider sign-in](#sign-in-with-your-identity-provider-optional) adds per-person accounts, MFA from your provider and roles. [Sending](#send-mail-optional) is off by default. There is no automated retention. Shared authentication reservations limit repeated reader guesses; bucket collisions and NAT can temporarily affect legitimate users. Search covers the loaded metadata, not full message bodies. Messages are not end-to-end encrypted: the forwarding provider and the hosting account can access them. Attachments are downloadable files, not malware-scanned by this app. It is not a replacement for a full mail platform.
 
 ## Sign in with your identity provider (optional)
 
@@ -143,6 +146,24 @@ Readers can list and read mail. Admins can also delete messages and see setup st
 
 Try it without any provider account: `npm run dev:oidc` starts the inbox with fictional mail and a mock provider on localhost. See the [design, threat model and provider notes](docs/auth-oidc.md).
 
+## Send mail (optional)
+
+Nothing changes until you set `MAIL_SEND_FROM` to this inbox's own address and redeploy. Admins then see **Compose**, **Reply** and **Sent**. Sending uses your own [Resend](https://resend.com) account: you paste a Resend API key in the reader when you send, and the inbox never holds one.
+
+| Setting | Example or default |
+| --- | --- |
+| `MAIL_SEND_FROM` | `Your Name <hello@example.com>`. Turns sending on. Use an address this inbox receives, on a domain verified in your Resend account. With `MAIL_DOMAIN` set, it must be on that domain |
+| `MAIL_SEND_DAILY_LIMIT` | default `20` (1 to 500) send attempts in any 24 hours, refused ones included |
+| `MAIL_SEND_COPY_SELF` | default `on`; `off` stops the Bcc copy to your own address, so Sent cannot learn the delivered Message-ID |
+
+1. **Review.** Compose or Reply, then choose **Review**. The server checks the message and shows exactly what it will send: From, To, Cc, the Bcc copy, Subject and the text. Plain text only, at most 10 addresses in To and Cc together, no attachments, no scheduling.
+2. **Send with your key.** Create a sending-only key restricted to your domain at resend.com/api-keys and paste it. The reader keeps it for this tab only, or on this device if you tick **Remember on this device**; **Forget key** removes it, and **Lock** clears the tab's copy. The key travels to your own inbox over HTTPS with each send, is used for that one request to Resend, and is never stored, logged or returned. Resend's API does not accept requests from web pages, which is why the inbox relays the call.
+3. **Record.** Each attempt is saved under Sent before Resend is called. Its status is `sent`, `failed` (Resend refused it, so nothing was sent) or `unknown` (a timeout or a server error: it may have been sent, so it is never retried automatically). A Resend idempotency key goes with each send, and pressing Send again for the same reviewed message returns the first result instead of sending twice.
+4. **Delivered Message-ID.** The delivery service can replace the Message-ID (Amazon SES, which Resend uses, does), so replies must reference the ID recipients saw. The Bcc copy to your own address comes back through the webhook with that ID. A copy that is From your address, passes DMARC, and matches an unclaimed send from the last hour (same subject, To and Cc, and text) is saved on its Sent record and kept out of the inbox. Anything else is ordinary mail.
+5. **Threading.** A reply sets In-Reply-To and References from the stored message, goes to its Reply-To address (or From), and gets one `Re:`. A follow-up to your own sent mail uses the delivered Message-ID when it is known and references both IDs.
+
+Only admins can send; the shared password counts as an admin. A stolen inbox password or session alone cannot send: the Resend key is needed too. Send requests must be JSON and come from the inbox page (`Sec-Fetch-Site` and `Origin` are checked), or from a script that holds the password. Header fields refuse line breaks and control characters. A key remembered on a device can be read by any script running on the inbox's origin, so serve the inbox from an origin that hosts nothing else. Setup steps are in [docs/setup.md](docs/setup.md#send-mail-optional).
+
 ## API
 
 | Endpoint | Authentication | Role | Purpose |
@@ -153,6 +174,9 @@ Try it without any provider account: `npm run dev:oidc` starts the inbox with fi
 | `GET /mail/api/session` | Same | reader | Who is signed in, their role and audit ID |
 | `GET /mail/api/status` | Same | admin | Storage access, inbound configuration and latest receipt |
 | `DELETE /mail/api/messages/<id>` | Same | admin | Delete one message |
+| `GET /mail/api/sent` | Same | reader | Sending settings and the Sent list |
+| `GET /mail/api/sent/<id>` | Same | reader | One sent message with its headers and text |
+| `POST /mail/api/send` | Same, from the inbox page | admin | Review (`"review": true`) or send plain text with your own provider key in `credentials.resend` |
 | `GET /mail/auth/login`, `GET /mail/auth/callback`, `POST /mail/auth/logout` | Provider sign-in, only when enabled | | Start sign-in, finish it, sign out |
 | `POST /mail/hook/<secret>` | Webhook secret | | Receive a parsed Forward Email message |
 
@@ -185,7 +209,7 @@ The Fetch client has TypeScript declarations, cancellation, typed errors and no 
 
 ## Source
 
-`src/inbox.mjs` contains the handler and shared reader; `src/incoming.mjs` validates deliveries and `src/mail-store.mjs` handles conditional storage updates. `netlify/functions/mail.mjs` wires it into Netlify. `tools/setup.mjs` and `tools/doctor.mjs` provide setup and diagnostics. `tools/serve-postgres.mjs` is the self-hosted server; `Dockerfile` and `compose.yml` package it. `demo/messages.mjs` contains only fictional fixtures. `tools/build-demo.mjs` builds the static demo from the same reader, extracting CSS and JavaScript into separate files for a strict host policy.
+`src/inbox.mjs` contains the handler and shared reader; `src/incoming.mjs` validates deliveries, `src/outgoing.mjs` handles optional sending and `src/mail-store.mjs` handles conditional storage updates. `netlify/functions/mail.mjs` wires it into Netlify. `tools/setup.mjs` and `tools/doctor.mjs` provide setup and diagnostics. `tools/serve-postgres.mjs` is the self-hosted server; `Dockerfile` and `compose.yml` package it. `demo/messages.mjs` contains only fictional fixtures. `tools/build-demo.mjs` builds the static demo from the same reader, extracting CSS and JavaScript into separate files for a strict host policy.
 
 EvolveTech's live function is in the [website repository](https://github.com/anthony-firn/evolvetech-site/blob/main/netlify/functions/mail.mjs) and runs a pinned copy of this package. This standalone repository contains no mailbox exports, account passwords, webhook secrets or production provider settings.
 

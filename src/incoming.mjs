@@ -24,26 +24,31 @@ const result = (check) => {
   return typeof value === 'string' ? value.slice(0, 32) : undefined;
 };
 
-/** Bound the actual streamed body, including requests without Content-Length. With a signing key, the body must
- * carry Forward Email's X-Webhook-Signature: the hex HMAC-SHA256 of these exact bytes. */
-export async function readIncoming(req, signingKey = '') {
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type') || '')) throw new InvalidMail('Use application/json with parsed email content.', 415);
-  if (Number(req.headers.get('content-length')) > MAX_WEBHOOK_BYTES) throw new InvalidMail('Message exceeds the 5 MB webhook limit.', 413);
+/** Bound the actual streamed body, including requests without Content-Length. null when there is no body. */
+export async function readBody(req, max, tooLarge) {
+  if (Number(req.headers.get('content-length')) > max) throw new InvalidMail(tooLarge, 413);
   const reader = req.body?.getReader();
-  if (!reader) throw new InvalidMail('A parsed email object is required.');
+  if (!reader) return null;
   const chunks = [];
   let length = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     length += value.byteLength;
-    if (length > MAX_WEBHOOK_BYTES) {
+    if (length > max) {
       await reader.cancel();
-      throw new InvalidMail('Message exceeds the 5 MB webhook limit.', 413);
+      throw new InvalidMail(tooLarge, 413);
     }
     chunks.push(value);
   }
-  const body = Buffer.concat(chunks);
+  return Buffer.concat(chunks);
+}
+
+/** With a signing key, the body must carry Forward Email's X-Webhook-Signature: the hex HMAC-SHA256 of these exact bytes. */
+export async function readIncoming(req, signingKey = '') {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type') || '')) throw new InvalidMail('Use application/json with parsed email content.', 415);
+  const body = await readBody(req, MAX_WEBHOOK_BYTES, 'Message exceeds the 5 MB webhook limit.');
+  if (!body) throw new InvalidMail('A parsed email object is required.');
   // A pasted key can end in a newline, and a blank one means off. 401 rather than 403 or 404: Forward Email defers it
   // with a temporary SMTP error, so a key mix-up delays mail instead of bouncing it at once.
   const key = signingKey.trim();
@@ -60,6 +65,8 @@ export async function readIncoming(req, signingKey = '') {
     receivedAt: Date.now(), date: text(msg.date), messageId: text(msg.messageId),
     from: addresses(msg.from), to: addresses(msg.to), cc: addresses(msg.cc),
     recipients: msg.recipients ?? [], replyTo: addresses(msg.replyTo),
+    // For reply threading. mailparser gives one string or an array; anything else is ignored, never refused.
+    references: [msg.references].flat().filter((v) => typeof v === 'string').join(' ').slice(0, 20_000),
     subject: text(msg.subject) || '(no subject)', text: text(msg.text),
     // mailparser also uses false when a message has no HTML alternative.
     html: msg.html === false ? '' : text(msg.html),

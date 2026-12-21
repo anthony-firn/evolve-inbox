@@ -82,7 +82,7 @@ export const json = (body, status = 200) => Response.json(body, { status, header
 
 // Keep the schema closed: never accept request URLs, exception messages or mail data.
 const events = new Set(['auth_rejected', 'auth_throttled', 'previous_credential_used', 'delivery_accepted', 'message_deleted', 'storage_unavailable', 'inbox_full',
-  'signin_succeeded', 'signin_denied', 'signout', 'access_denied']);
+  'signin_succeeded', 'signin_denied', 'signout', 'access_denied', 'mail_sent', 'send_failed', 'send_unknown', 'send_limited']);
 const reasons = new Set(['not_configured', 'no_transaction', 'idp_error', 'callback_invalid', 'token_rejected', 'id_token_invalid',
   'idp_unavailable', 'email_unverified', 'no_role', 'role', 'origin', 'session']);
 /** Identity events may add a pseudonymous actor (16 hex), a role and a reason code. Anything else is dropped. */

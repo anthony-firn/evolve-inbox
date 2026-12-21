@@ -108,6 +108,24 @@ await test('PostgreSQL storage contract against a real database', async (t) => {
     assert.equal((await request('/api/messages/'+message.id)).status, 404);
     assert.ok(!(await store.get('index')).some((r) => r.id === message.id));
   });
+  await t.test('sent records, the daily limit and a returning copy work through the adapter', async () => {
+    const settings = { MAIL_PASSWORD: 'fictional-reader-password', MAIL_HOOK_SECRET: 'fictional-webhook-secret', MAIL_SEND_FROM: 'owner@example.org', MAIL_SEND_DAILY_LIMIT: '2' };
+    let calls = 0;
+    // fetch is mocked: nothing reaches a mail provider.
+    const handle = createInbox({ store: () => store, setting: (k) => settings[k] || '', audit: () => {}, fetch: async () => Response.json({ id: 'fictional-' + ++calls }) });
+    const request = (path, body) => handle(new Request('https://example.org/mail'+path, { method: body ? 'POST' : 'GET',
+      headers: { Authorization: 'Bearer '+settings.MAIL_PASSWORD, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }), { ip: '192.0.2.23' });
+    const send = (n) => request('/api/send', { to: 'friend@example.net', subject: 'Sent '+n, text: 'Fictional', credentials: { resend: 're_fictional_integration_key' } });
+    assert.deepEqual((await Promise.all([1, 2, 3].map(send))).map((r) => r.status).sort(), [200, 200, 429]);
+    assert.equal(calls, 2);
+    const subject = (await (await request('/api/sent')).json()).items[0].subject;
+    const copy = { messageId: '<delivered@example.org>', from: 'owner@example.org', to: 'friend@example.net', subject, text: 'Fictional\n', dmarc: { status: { result: 'pass' } } };
+    assert.equal((await request('/hook/'+settings.MAIL_HOOK_SECRET, copy)).status, 200);
+    const entry = (await (await request('/api/sent')).json()).items.find((e) => e.subject === subject);
+    assert.equal(entry.deliveredMessageId, '<delivered@example.org>');
+    assert.ok(!(await store.get('index')).some((r) => r.subject === subject), 'the copy is not in the inbox');
+    assert.ok(!JSON.stringify(await store.get('sent/index')).includes('re_fictional'), 'the sender key is not stored');
+  });
   await t.test('backup/restore includes old messages beyond the reader limit and does not overwrite duplicates', async () => {
     await store.importMessages(Array.from({ length: 2010 }, (_, n) => item('backup'+n, n)));
     const backup = await store.exportMessages();
