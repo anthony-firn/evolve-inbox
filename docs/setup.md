@@ -51,7 +51,7 @@ For manual setup, copy `.env.example` to `.env` and generate each secret indepen
 | `MAIL_SEND_FROM` | Turns on [sending](#send-mail-optional) from this address, such as `My Name <hello@example.com>`. Each send uses the sender's own Resend API key, pasted in the reader | No; off unless set |
 | `MAIL_SEND_DAILY_LIMIT` | Send attempts allowed in any 24 hours, 1 to 500 | No; defaults to 20 |
 | `MAIL_SEND_COPY_SELF` | `on` sends a Bcc copy to `MAIL_SEND_FROM` so Sent records the delivered Message-ID; `off` stops it | No; defaults to on |
-| `MAIL_READER_ORIGINS` | Exact origins of [reader pages hosted elsewhere](evolve-mail-1.md) that may open this inbox with its password, such as `https://reader.example.com`. Separate several with commas. Never the inbox's own origin, which needs nothing | No; empty keeps the API same-origin only |
+| `MAIL_READER_ORIGINS` | Exact origins of [reader pages hosted elsewhere](evolve-mail-1.md) that may open this inbox with its password, such as `https://reader.example.com`. Separate several with commas. Never the inbox's own origin, which needs nothing | No; empty keeps the API same-origin only, apart from the public discovery answer |
 
 ## 3. Add settings to Netlify and redeploy
 

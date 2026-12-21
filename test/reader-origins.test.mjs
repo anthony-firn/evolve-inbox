@@ -60,14 +60,34 @@ test('discovery says when only identity-provider sign-in is on, which a reader o
   assert.deepEqual(await info({ ...OIDC, MAIL_PASSWORD_LOGIN: 'off' }), ['cursor', 'sent', 'oidc']);
 });
 
-test('a malformed MAIL_READER_ORIGINS turns cross-origin readers off and says so', async () => {
+test('a malformed MAIL_READER_ORIGINS turns cross-origin readers off and says so once, not once per request', async () => {
   const errors = [];
   const original = console.error;
   console.error = (message) => errors.push(message);
   try {
     const t = setup({ MAIL_READER_ORIGINS: `${READER}, *` });
-    const response = await t.call('messages', { Authorization: 'Bearer test-password', Origin: READER });
-    assert.equal(response.headers.get('access-control-allow-origin'), null);
+    for (let n = 0; n < 3; n++) {
+      const response = await t.call('messages', { Authorization: 'Bearer test-password', Origin: READER });
+      assert.equal(response.headers.get('access-control-allow-origin'), null);
+      await t.call('info', { Origin: 'https://any-site.example.test' });
+    }
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /MAIL_READER_ORIGINS must list exact https origins/);
+    // A different bad value is reported again.
+    t.settings.MAIL_READER_ORIGINS = 'https://*.example.test';
+    await t.call('messages', { Authorization: 'Bearer test-password', Origin: READER });
+    assert.equal(errors.length, 2);
   } finally { console.error = original; }
-  assert.match(errors.join('\n'), /MAIL_READER_ORIGINS must list exact https origins/);
+});
+
+test('the reader is published with headers that stop other sites framing it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const headers = await readFile(new URL('../public/_headers', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../public/reader/index.html', import.meta.url), 'utf8');
+  const meta = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)[1];
+  assert.match(headers, /^\/reader\/\*\n/);
+  assert.ok(headers.includes(`  Content-Security-Policy: ${meta}; frame-ancestors 'none'\n`), 'the header repeats the page policy and adds frame-ancestors');
+  assert.ok(headers.includes('  X-Frame-Options: DENY\n'));
+  // The page connects over https, or http on the loopback hosts it accepts.
+  assert.match(meta, /connect-src https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*;/);
 });

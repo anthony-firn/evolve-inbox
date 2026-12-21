@@ -10,18 +10,25 @@ still its own deployment on its own domain: the reader stores nothing on a serve
 `../assets/inbox.css`), which a Netlify deployment of this repository also serves at `/reader/`. It is the same page
 script as `/mail`, in a mode that opens an inbox by its address:
 
-1. Host `public/reader/` on any HTTPS origin, for example `https://reader.example.com/reader/`.
+1. Host `public/reader/` on any HTTPS origin, for example `https://reader.example.com/reader/`, with the headers in
+   `public/_headers` (see below).
 2. On each inbox it should open, set `MAIL_READER_ORIGINS=https://reader.example.com` and redeploy.
 3. Open the page, enter the inbox address (`https://mail.example.com`, or with `/mail` at the end) and the password.
 
-The page asks `GET /mail/api/info` what the inbox speaks, then uses the API below. It keeps the inbox address in
-`sessionStorage` for this tab, and the password only in page memory: never in browser storage, URLs or cookies.
-Reloading or **Lock** drops the password. Its requests carry the password in an `Authorization` header and never send
-cookies (`credentials: 'omit'`). The Resend key for sending works as on `/mail`: page memory only.
+The page asks `GET /mail/api/info` what the inbox speaks, and sends the password only to a server whose answer names
+`evolve-mail/1`. Then it uses the API below. It keeps the inbox address in `sessionStorage` for this tab, and the
+password only in page memory: never in browser storage, URLs or cookies. Reloading or **Lock** drops the password. Its
+requests carry the password in an `Authorization` header, never send cookies (`credentials: 'omit'`) and never follow
+redirects, so enter the inbox's final address. The Resend key for sending works as on `/mail`: page memory only.
 
 The page sets its own Content-Security-Policy: scripts only from its own origin, and connections to any `https:` origin
-(plus `http://localhost` and `http://127.0.0.1` for development), because it cannot know your inbox in advance. HTML
-mail opens in a sandboxed frame without scripts or remote images, as on `/mail`.
+(plus `http://localhost` and `http://127.0.0.1` for development, the only `http` addresses it accepts), because it
+cannot know your inbox in advance. HTML mail opens in a sandboxed frame without scripts or remote images, as on `/mail`.
+
+A page cannot stop other sites framing it from a meta tag, so the host must send headers. The build writes them to
+`public/_headers`, which Netlify applies: the same policy plus `frame-ancestors 'none'`, and `X-Frame-Options: DENY`.
+On any other host, send those two headers for the reader, or another site could frame it and trick clicks such as
+Delete or Send.
 
 Honest limit: whoever serves the reader page can change it and see the password and the Resend key typed into it.
 List only origins you control or trust. Every inbox also keeps serving its own reader at `/mail`, which needs no
@@ -38,20 +45,23 @@ MAIL_READER_ORIGINS=https://www.example.com
 ```
 
 `/mail` on `https://mail.example.com` works as before, with no cross-origin headers. A reader on
-`https://www.example.com` can open the inbox. Nothing else can.
+`https://www.example.com` can open the inbox. Pages elsewhere can read only the public discovery answer.
 
 ## MAIL_READER_ORIGINS
 
-Empty, the default, keeps today's behaviour: the API sends no cross-origin headers, so only pages on the inbox's own
-origin can read its answers. Otherwise it is a list of exact origins, separated by commas or spaces: `https://` origins,
-or `http://` on `localhost`, `127.0.0.1` or `[::1]` for development, with no path, query or wildcard. A trailing slash
-and letter case do not matter. If any entry is not such an origin, the whole list is off and the function logs that.
+Empty, the default, keeps today's behaviour for everything except discovery: no API answer carries cross-origin
+headers, so only pages on the inbox's own origin can read them. The one exception is the public discovery answer,
+`GET /mail/api/info`, which any page may read (`Access-Control-Allow-Origin: *`); it names no mail, address or setting.
+Otherwise the setting is a list of exact origins, separated by commas or spaces: `https://` origins, or `http://` on
+`localhost`, `127.0.0.1` or `[::1]` for development, with no path, query or wildcard. A trailing slash and letter case
+do not matter. If any entry is not such an origin, the whole list is off and the function logs that once.
 
 For a listed origin, API answers carry `Access-Control-Allow-Origin` with that origin and `Vary: Origin`. They never
 carry `Access-Control-Allow-Credentials`. Preflight requests get `GET, POST, DELETE` with the `Authorization` and
 `Content-Type` headers. A request from a listed origin without an `Authorization` header gets 401 before any cookie is
 read, so a provider session cookie never works across origins. A listed origin can do everything its password allows,
-including delete and, with sending on, send. Requests from unlisted origins are handled exactly as before.
+including delete and, with sending on, send. Apart from discovery, requests from unlisted origins are handled exactly
+as before.
 
 ## The contract
 
@@ -60,8 +70,8 @@ Paths stay where they are, so existing inboxes need no migration.
 - **Discovery.** `GET /mail/api/info` without authentication returns
   `{"api":"evolve-mail/1","software":"evolve-inbox","version":"0.4.0","features":[...]}`. Features here: `cursor`,
   `sent`, `send` (when `MAIL_SEND_FROM` is valid), `oidc` (when provider sign-in is on) and `password` (when the shared
-  password is on). Any page may read this answer: it names no mail, address or setting. A server without this path is
-  treated as `evolve-mail/1` with no optional features.
+  password is on). Any page may read this answer: it names no mail, address or setting. It is required: the reader
+  sends a password only to a server whose answer names `evolve-mail/1`.
 - **Reading.** `GET /mail/api/messages` returns the list, newest first. With `?limit=` (1 to 500, default 100) and
   optionally `?before=<next>` (feature `cursor`) it returns `{"messages":[...],"next":"..."}`. `next` is null on the
   last page. A cursor names the last message of a page by time and ID, so mail deleted between pages skips nothing.

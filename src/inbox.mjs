@@ -186,13 +186,20 @@ export function createInbox({
 
   // Reader pages on origins the owner listed in MAIL_READER_ORIGINS may call the API. They sign in with the password in
   // each request: answers never allow credentials, and a request from such a page without an Authorization header is
-  // refused before any cookie is read. Requests from other origins are handled exactly as before, with no CORS headers.
+  // refused before any cookie is read. Other origins can read only the public discovery answer; everything else is
+  // handled exactly as before, with no CORS headers.
+  let warned = null;
   return async (req, context = {}) => {
     const origin = req.headers.get('origin');
     const path = new URL(req.url).pathname;
     if (!origin || !path.startsWith('/mail/api/') || ownOrigin(req, origin, setting)) return handle(req, context);
-    const readers = readerOrigins(setting('MAIL_READER_ORIGINS'));
-    if (!readers) console.error('MAIL_READER_ORIGINS must list exact https origins, such as https://reader.example.com; readers on other origins are off until it does.');
+    const readerSetting = setting('MAIL_READER_ORIGINS');
+    const readers = readerOrigins(readerSetting);
+    // Once per value: any page can make cross-origin requests, so a line per request would let it flood the log.
+    if (!readers && warned !== readerSetting) {
+      warned = readerSetting;
+      console.error('MAIL_READER_ORIGINS must list exact https origins, such as https://reader.example.com; readers on other origins are off until it does.');
+    }
     const listed = !!readers?.includes(origin);
     // Discovery is public, so a reader can tell an inbox that does not list its origin from one it cannot reach.
     if (path === '/mail/api/info' && req.method === 'GET') return cors(await handle(req, context), listed ? origin : '*');
@@ -362,7 +369,8 @@ async function api(path, init = {}) {
   const requestPassword = password;
   let res;
   // Signed in through the identity provider, the HttpOnly session cookie authenticates instead of a password.
-  try { res = await fetch(apiBase + path, { ...init, ...(remote ? { credentials: 'omit' } : {}), headers: { ...init.headers, ...(requestPassword ? { Authorization: 'Bearer ' + requestPassword } : {}) }, signal: AbortSignal.timeout(15000) }); }
+  // Remote: no cookies, and no redirects, so the password goes only to the inbox that was named.
+  try { res = await fetch(apiBase + path, { ...init, ...(remote ? { credentials: 'omit', redirect: 'error' } : {}), headers: { ...init.headers, ...(requestPassword ? { Authorization: 'Bearer ' + requestPassword } : {}) }, signal: AbortSignal.timeout(15000) }); }
   catch { throw new Error(remote ? 'Could not reach the inbox. Check your connection, and that the inbox lists ' + location.origin + ' in MAIL_READER_ORIGINS.' : 'Couldn’t reach the inbox. Check your connection and try again.'); }
   if (password !== requestPassword) throw new Error('superseded');
   if (res.status === 401) { sessionStorage.removeItem('mail-password'); password = ''; login(requestPassword ? 'That password didn’t work.' : 'Your session has ended. Sign in again.'); throw new Error('unauthorized'); }
@@ -420,17 +428,16 @@ async function connect(value, secret) {
   let base;
   try {
     const url = new URL(/^https?:\\/\\//i.test(nodeAddress) ? nodeAddress : 'https://' + nodeAddress);
-    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('https only');
+    // http only on the loopback hosts the reader's connect-src lists (CSP has no syntax for IPv6 literals).
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('https only');
     base = url.origin + url.pathname.replace(/\\/+$/, '').replace(/\\/mail$/, '') + '/mail/api/';
   } catch { return login('Enter the inbox address, such as https://mail.example.com.'); }
-  let info = null;
-  try {
-    const res = await fetch(base + 'info', { credentials: 'omit', signal: AbortSignal.timeout(15000) });
-    // A server without discovery speaks evolve-mail/1 with no optional features.
-    info = res.status === 404 ? { api: 'evolve-mail/1', features: [] } : res.ok ? await res.json() : null;
-  } catch {}
-  if (!info) return login('Could not reach an inbox at that address.');
-  if (info.api !== 'evolve-mail/1') return login('That address does not offer the evolve-mail/1 inbox API.');
+  let res = null, info = null;
+  try { res = await fetch(base + 'info', { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) }); } catch {}
+  if (!res) return login('Could not reach an inbox at that address.');
+  try { info = res.ok ? await res.json() : null; } catch {}
+  // The password goes only to a server that names the contract.
+  if (!info || info.api !== 'evolve-mail/1') return login('That address does not offer the evolve-mail/1 inbox API.');
   features = Array.isArray(info.features) ? info.features : [];
   // Identity-provider sign-in uses a cookie, which never crosses origins: such an inbox opens only at its own /mail.
   if (features.includes('oidc') && !features.includes('password')) return login('This inbox signs in only through its identity provider. Open it at ' + base.slice(0, -'api/'.length) + '.');
@@ -760,13 +767,16 @@ async function load() {
 
 async function loadOlder(button) {
   button.disabled = true;
+  // Lock, sign-in and every refresh start a new version: a page that arrives after one of them is dropped.
+  const version = loadVersion;
   try {
     const next = await api('messages?limit=100&before=' + encodeURIComponent(older));
+    if (version !== loadVersion) return;
     const known = new Set(messages.map((m) => m.id));
     messages = messages.concat(next.messages.filter((m) => !known.has(m.id)));
     older = next.next || null;
     render();
-  } catch (error) { button.disabled = false; report(error); }
+  } catch (error) { if (version === loadVersion) { button.disabled = false; report(error); } }
 }
 
 async function start() {

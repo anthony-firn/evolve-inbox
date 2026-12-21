@@ -290,10 +290,16 @@ try {
   }
   // The any-inbox reader: a static page on another origin opens this inbox by address, with the password in memory only.
   const readerFiles = new Map([['/reader/', 'reader/index.html'], ['/reader/reader.js', 'reader/reader.js'], ['/assets/inbox.css', 'assets/inbox.css']]);
+  // Served with the headers the build writes for Netlify, as a host should.
+  const [rule, ...lines] = (await readFile(new URL('_headers', publicRoot), 'utf8')).trim().split('\n');
+  assert.equal(rule, '/reader/*');
+  const readerHeaders = Object.fromEntries(lines.map((line) => line.trim().split(/: (.*)/s).slice(0, 2)));
   const readerServer = createServer(async (req, res) => {
+    // Another site's page that tries to frame the reader.
+    if (req.url === '/framer/') { res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<iframe src="http://localhost:${readerServer.address().port}/reader/"></iframe>`); return; }
     const file = readerFiles.get(req.url);
     if (!file) { res.writeHead(404).end(); return; }
-    res.writeHead(200, { 'Content-Type': { html: 'text/html', js: 'text/javascript', css: 'text/css' }[file.split('.').pop()] });
+    res.writeHead(200, { 'Content-Type': { html: 'text/html', js: 'text/javascript', css: 'text/css' }[file.split('.').pop()], ...(req.url.startsWith('/reader/') ? readerHeaders : {}) });
     res.end(await readFile(new URL(file, publicRoot)));
   });
   await new Promise((resolve) => readerServer.listen(0, '127.0.0.1', resolve));
@@ -303,13 +309,42 @@ try {
     const inboxAddress = url.replace(/\/$/, '');
     const remote = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const elsewhere = [];
-    await remote.route('**/*', (route) => {
-      // A fictional inbox that allows only identity-provider sign-in, whose cookie never crosses origins.
-      if (route.request().url() === 'https://oidc-only.example.test/mail/api/info') {
-        return route.fulfill({ json: { api: 'evolve-mail/1', software: 'evolve-inbox', version: '0.4.0', features: ['cursor', 'sent', 'oidc'] }, headers: { 'Access-Control-Allow-Origin': '*' } });
+    // Fictional inboxes answered in the browser: one that allows only identity-provider sign-in (its cookie never crosses
+    // origins), one with no discovery, one whose discovery redirects, and two with paged mail.
+    const fakeCors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, DELETE' };
+    const fakeInfo = (features) => ({ api: 'evolve-mail/1', software: 'evolve-inbox', version: '0.4.0', features });
+    const fakeMessage = (id, subject) => ({ id, receivedAt: Date.parse('2026-11-30T12:00:00Z'), from: 'Riley <riley@example.net>', to: 'hello@example.com', subject, preview: subject, attachments: 0 });
+    const fakeRequests = [];
+    let releaseOlder;
+    const olderHeld = new Promise((resolve) => { releaseOlder = resolve; });
+    const fakes = {
+      'https://oidc-only.example.test': { '/mail/api/info': () => fakeInfo(['cursor', 'sent', 'oidc']) },
+      'https://no-info.example.test': {},
+      'https://moved.example.test': { '/mail/api/info': () => ({ status: 302, headers: { Location: inboxAddress + '/mail/api/info' } }) },
+      'https://first.example.test': {
+        '/mail/api/info': () => fakeInfo(['cursor', 'sent', 'password']),
+        '/mail/api/sent': () => ({ enabled: false, items: [] }),
+        '/mail/api/messages': async (search) => search.has('before')
+          ? (await olderHeld, { messages: [fakeMessage('first-old-0001', 'Older mail from the first inbox')], next: null })
+          : { messages: [fakeMessage('first-new-0001', 'Newer mail from the first inbox')], next: '1.first-new-0001' },
+      },
+      'https://second.example.test': {
+        '/mail/api/info': () => fakeInfo(['cursor', 'sent', 'password']),
+        '/mail/api/sent': () => ({ enabled: false, items: [] }),
+        '/mail/api/messages': () => ({ messages: [fakeMessage('second-0001', 'Mail in the second inbox')], next: null }),
+      },
+    };
+    await remote.route('**/*', async (route) => {
+      const target = new URL(route.request().url());
+      const fake = fakes[target.origin];
+      if (fake) {
+        fakeRequests.push(route.request().method() + ' ' + target.href);
+        if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: fakeCors });
+        const answer = await fake[target.pathname]?.(target.searchParams);
+        if (!answer) return route.fulfill({ status: 404, json: { error: 'not found' }, headers: fakeCors });
+        return answer.status ? route.fulfill({ ...answer, headers: { ...fakeCors, ...answer.headers } }) : route.fulfill({ json: answer, headers: fakeCors });
       }
-      const target = new URL(route.request().url()).origin;
-      if (![readerOrigin, `http://localhost:${port}`, inboxAddress].includes(target)) { elsewhere.push(target); return route.abort(); }
+      if (![readerOrigin, `http://localhost:${port}`, inboxAddress].includes(target.origin)) { elsewhere.push(target.origin); return route.abort(); }
       return route.continue();
     });
     const page = await remote.newPage();
@@ -342,6 +377,38 @@ try {
     await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
     await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
     await page.getByText('This inbox signs in only through its identity provider. Open it at https://oidc-only.example.test/mail/.', { exact: true }).waitFor();
+    // The password goes only to a server that names the contract, and never follows a redirect.
+    for (const address of ['no-info.example.test', 'moved.example.test']) {
+      await page.getByRole('textbox', { name: 'Inbox address' }).fill(address);
+      await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+      await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+      await page.getByText(address === 'moved.example.test' ? 'Could not reach an inbox at that address.' : 'That address does not offer the evolve-mail/1 inbox API.', { exact: true }).waitFor();
+    }
+    assert.deepEqual(fakeRequests.filter((r) => !r.endsWith('/mail/api/info')), [], 'no request beyond discovery reached those servers');
+    // An older page that arrives after Lock and a switch to another inbox is dropped.
+    await page.getByRole('textbox', { name: 'Inbox address' }).fill('first.example.test');
+    await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await page.getByRole('heading', { name: 'first.example.test inbox (1)', exact: true }).waitFor();
+    const olderAnswer = page.waitForResponse((response) => response.url().includes('before='));
+    await page.getByRole('button', { name: 'Load older messages', exact: true }).click();
+    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Inbox address' }).fill('second.example.test');
+    await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await page.getByRole('heading', { name: 'second.example.test inbox (1)', exact: true }).waitFor();
+    releaseOlder();
+    await olderAnswer;
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    assert.equal(await page.getByRole('heading', { name: 'second.example.test inbox (1)', exact: true }).count(), 1);
+    assert.equal(await page.getByText('Older mail from the first inbox').count(), 0, 'the first inbox page is not added to the second');
+    // No other site can frame the reader.
+    const framer = await remote.newPage();
+    await framer.goto(readerOrigin + '/framer/', { waitUntil: 'load' });
+    const framed = await Promise.all(framer.frames().slice(1).map((frame) => frame.evaluate(() => document.body?.innerText ?? '').catch(() => '')));
+    assert.equal(framed.length, 1);
+    assert.ok(!framed[0].includes('Open an inbox'), 'the reader refuses to load in a frame');
+    await framer.close();
     // The same page on an origin the inbox does not list can discover it, but not open it.
     const unlisted = await remote.newPage();
     await unlisted.goto(`http://localhost:${port}/reader/`);

@@ -36,8 +36,8 @@ export function conformance({ base, password, hook = '', readerOrigin = '', labe
   const has = (feature) => !!info?.features.includes(feature);
 
   test(`${label}: discovery says what the server speaks, without a password`, async () => {
+    // Required: the reader sends a password only to a server that names the contract here.
     const response = await call('info', { auth: '' });
-    if (response.status === 404) { info = { api: API, features: [] }; return; }
     assert.equal(response.status, 200);
     info = await body(response);
     assert.equal(info.api, API);
@@ -139,7 +139,7 @@ export function conformance({ base, password, hook = '', readerOrigin = '', labe
 
   test(`${label}: readers on other origins get answers only when listed, never with credentials`, async (t) => {
     const anyone = await call('info', { auth: '', headers: { Origin: UNLISTED } });
-    if (anyone.status === 200) assert.equal(anyone.headers.get('access-control-allow-origin'), '*', 'discovery is public');
+    assert.equal(anyone.headers.get('access-control-allow-origin'), '*', 'discovery is public');
     const unlisted = await call('messages', { headers: { Origin: UNLISTED } });
     assert.equal(unlisted.headers.get('access-control-allow-origin'), null);
     const unlistedPreflight = await call('messages', { method: 'OPTIONS', auth: '', headers: { Origin: UNLISTED, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' } });
