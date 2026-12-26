@@ -81,7 +81,7 @@ const rowKey = (id) => view + ' ' + id;
 const rowFor = (key) => [...document.querySelectorAll('.message-list .item')].find((row) => row.key === key);
 function back() {
   const reader = document.querySelector('.reader');
-  const was = reader && focusFree(reader) ? current : null;
+  const was = reader && focusFree(reader) && current !== 'compose' ? current : null;
   viewVersion++;
   current = null;
   draft = null;
@@ -416,6 +416,15 @@ async function openSent(id) {
   }
 }
 
+// Cancel goes back to where the draft began: a reply to the message it answers, with focus on Reply (Follow up in Sent),
+// a new message to the list, with focus on Compose.
+async function cancelDraft() {
+  const replyTo = draft && draft.inReplyTo;
+  const opener = !replyTo ? 'Compose' : view === 'sent' ? 'Follow up' : 'Reply';
+  if (replyTo) { draft = null; await (view === 'sent' ? openSent : open)(replyTo); } else back();
+  if (focusFree(document.querySelector('.reader'))) [...app.querySelectorAll('button')].find((button) => button.textContent === opener)?.focus();
+}
+
 function compose(fields) {
   if (!leaveDraft()) return;
   viewVersion++;
@@ -437,7 +446,7 @@ function showDraft() {
   const text = el('textarea', { value: draft.text, rows: 14 });
   const submit = el('button', { className: 'primary', type: 'submit', textContent: 'Review' });
   const form = el('form', { className: 'compose' },
-    el('div', { className: 'row' }, el('button', { type: 'button', textContent: 'Cancel', onclick: back })),
+    el('div', { className: 'row' }, el('button', { type: 'button', textContent: 'Cancel', onclick: cancelDraft })),
     el('h2', { textContent: draft.inReplyTo ? 'Reply' : 'New message' }),
     draft.replyingTo ? el('p', { className: 'muted', textContent: 'Replying to: ' + draft.replyingTo }) : '',
     el('p', { className: 'muted', textContent: 'From: ' + sending.from + '. Plain text only. Separate addresses with commas, up to ' + sending.maxRecipients + ' in To and Cc together.' }),

@@ -211,6 +211,20 @@ try {
   await kb.keyboard.press('Enter');
   await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
   assert.deepEqual([await focused(), await listScroll()], ['BUTTON Refresh', bottom], 'Refresh keeps focus and the list scrolled');
+  // Cancel goes back to what started the draft: Reply on the message it answers, or Compose.
+  await pressUntil('Tab', 'BUTTON Reply');
+  await kb.keyboard.press('Enter');
+  await kb.getByRole('heading', { name: 'Reply', exact: true }).waitFor();
+  await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
+  assert.equal(await focused(), 'BUTTON Reply', 'Cancel on a reply returns to Reply on its message');
+  await pressUntil('Shift+Tab', 'BUTTON Compose');
+  await kb.keyboard.press('Enter');
+  await kb.getByRole('heading', { name: 'New message', exact: true }).waitFor();
+  await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
+  await kb.keyboard.press('Enter');
+  assert.equal(await focused(), 'BUTTON Compose', 'Cancel on a new message returns to Compose');
   await kb.close();
 
   const live = await context.newPage();
