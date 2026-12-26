@@ -231,6 +231,14 @@ try {
   assert.deepEqual([sends[0].url, sends[0].key, sends[0].to, sends[0].subject, sends[0].text, sends[0].bcc],
     ['https://api.resend.com/emails', 'Bearer re_fictional_browser_key_0123', ['alex@example.org'], 'Re: Your new inbox is ready', 'Thanks, Alex.', ['hello@example.com']]);
   assert.equal(await live.locator('.message-list .item').count(), 1, 'the Sent list shows the record');
+  // The Bcc copy comes back unsigned (no MAIL_HOOK_SIGNING_KEY here): the badge keeps the provider's answer and the delivered
+  // Message-ID is marked unsigned.
+  const copy = { messageId: '<ses-browser@delivery.example.test>', from: { value: [{ address: 'hello@example.com' }] }, to: { value: [{ address: 'alex@example.org' }] },
+    subject: 'Re: Your new inbox is ready', text: 'Thanks, Alex.', dmarc: { status: { result: 'pass', header: { from: 'example.com' } } } };
+  assert.equal((await fetch(url + 'mail/hook/browser-test-hook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(copy) })).status, 200);
+  await live.locator('.message-list .item').first().click();
+  await live.locator('.reader').getByText('Delivered Message-ID: <ses-browser@delivery.example.test> (unsigned)', { exact: true }).waitFor();
+  assert.deepEqual(await live.locator('.reader .badge.good').allInnerTexts(), ['Sent, unsigned copy received'], 'green from the provider, not from the copy');
   assert.ok(!(await live.evaluate(() => JSON.stringify([{ ...sessionStorage }, { ...localStorage }]))).includes('re_fictional'), 'the key is not in browser storage');
   assert.ok(!JSON.stringify([...mailData]).includes('re_fictional_browser_key'), 'the key is not stored on the server');
   await live.getByRole('button', { name: 'Compose', exact: true }).click();

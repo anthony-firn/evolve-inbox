@@ -261,8 +261,8 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
       // A repeat only fills in a result that was never saved.
       if (i < 0 || (ifPending && list[i].status !== 'pending')) return list;
       const next = [...list];
-      // A copy that came back first has already proved delivery.
-      saved = next[i] = { ...list[i], ...change, ...(list[i].deliveredMessageId && { status: 'sent' }) };
+      // A signed copy that came back first has already proved delivery. An unsigned one proves nothing (claimCopy).
+      saved = next[i] = { ...list[i], ...change, ...(list[i].deliveredMessageId && list[i].confirmedBy !== 'unsigned-copy' && { status: 'sent' }) };
       return next;
     }, SENT_INDEX);
     return saved;
@@ -365,9 +365,11 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
   async function claimCopy(s, item) {
     const config = sendSettings(setting);
     const from = item.addresses?.from;
-    // With MAIL_HOOK_SIGNING_KEY set, only a signed delivery can confirm a send. Without it no delivery is signed, and copies
-    // still confirm sends as before; the reader then shows "unsigned copy received" (docs/security.md).
-    if (setting('MAIL_HOOK_SIGNING_KEY').trim() && item.auth?.signed !== true) return false;
+    // With MAIL_HOOK_SIGNING_KEY set, only a signed delivery can claim a send. Without it no delivery is signed: a copy still
+    // records the delivered Message-ID, but anyone holding the hook URL could have posted it, so it leaves the provider's
+    // status alone and the record says so (confirmedBy). The reader shows "unsigned copy received" (docs/security.md).
+    const signed = item.auth?.signed === true;
+    if (setting('MAIL_HOOK_SIGNING_KEY').trim() && !signed) return false;
     if (!config || config.invalid || item.auth?.dmarc !== 'pass' || !Array.isArray(from) || from.length !== 1 ||
         ![...from, ...(item.addresses.to ?? []), ...(item.addresses.cc ?? [])].every(isAddress) ||
         lower(from[0]) !== lower(config.address)) return false;
@@ -390,7 +392,8 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
       if (i < 0) return list;
       claimed = true;
       const next = [...list];
-      next[i] = { ...list[i], status: 'sent', deliveredMessageId: delivered, deliveredAt: at, auth: item.auth };
+      next[i] = { ...list[i], ...(signed && { status: 'sent' }), confirmedBy: signed ? 'signed-copy' : 'unsigned-copy',
+        deliveredMessageId: delivered, deliveredAt: at, auth: item.auth };
       return next;
     }, SENT_INDEX);
     return claimed;

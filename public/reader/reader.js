@@ -321,9 +321,12 @@ function switchView() {
 }
 
 const statusLabels = { sent: 'Sent', pending: 'Pending', unknown: 'Not confirmed', failed: 'Failed' };
+// A copy without a webhook signature could have been posted by anyone holding the hook URL. It never changes the status,
+// so the badge shows the provider's answer: green only when the provider, or a signed copy, confirmed the send.
+const unsignedCopy = (m) => !!m.deliveredMessageId && !(m.auth && m.auth.signed === true);
 function statusBadge(m) {
   return el('span', { className: 'badge ' + (m.status === 'sent' ? 'good' : m.status === 'failed' ? 'bad' : ''),
-    textContent: (statusLabels[m.status] || 'Not confirmed') + (m.deliveredMessageId ? (m.auth && m.auth.signed === true ? ', copy received' : ', unsigned copy received') : '') });
+    textContent: (statusLabels[m.status] || 'Not confirmed') + (m.deliveredMessageId ? (unsignedCopy(m) ? ', unsigned copy received' : ', copy received') : '') });
 }
 
 function renderSent(list, terms) {
@@ -367,7 +370,8 @@ async function openSent(id) {
         el('div', {}, statusBadge(m)),
         m.error ? el('span', { textContent: 'Error: ' + m.error }) : '',
         el('span', { className: 'muted', textContent: 'Message-ID: ' + m.messageId }),
-        el('span', { className: 'muted', textContent: 'Delivered Message-ID: ' + (m.deliveredMessageId || 'not known yet') })),
+        el('span', { className: 'muted', textContent: 'Delivered Message-ID: ' + (m.deliveredMessageId || 'not known yet') + (unsignedCopy(m) ? ' (unsigned)' : ''),
+          title: unsignedCopy(m) ? 'From a Bcc copy without a webhook signature: anyone holding the hook URL could have posted it. Setting MAIL_HOOK_SIGNING_KEY makes copies signed.' : '' })),
       el('pre', { textContent: m.text || '' }));
   } catch (error) {
     if (version !== viewVersion) return;
