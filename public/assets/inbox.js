@@ -351,6 +351,8 @@ async function loadSent() {
 
 function switchView() {
   if (!leaveDraft()) return;
+  // An open message belongs to the list being left, so going back does not look for its row in the other list.
+  current = null;
   view = view === 'sent' ? 'inbox' : 'sent';
   query = '';
   back();

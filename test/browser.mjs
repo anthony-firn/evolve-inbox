@@ -551,6 +551,7 @@ try {
         // A sent record with the same id as a message in the inbox.
         '/mail/api/sent': () => ({ enabled: false, items: [{ id: 'second-0001', subject: 'Sent from the second inbox', to: ['riley@example.net'], cc: [], createdAt: Date.parse('2026-11-30T13:00:00Z'), status: 'sent' }] }),
         '/mail/api/messages': () => ({ messages: [fakeMessage('second-0001', 'Mail in the second inbox')], next: null }),
+        '/mail/api/messages/second-0001': () => fakeMessage('second-0001', 'Mail in the second inbox'),
       },
     };
     await remote.route('**/*', async (route) => {
@@ -630,6 +631,13 @@ try {
     await page.evaluate(() => switchView());
     await page.getByText('Sent mail', { exact: true }).waitFor();
     assert.notEqual(await focused(page), 'row Sent from the second inbox', 'focus stays off a Sent row with the same id');
+    // Nor when the list switches while that message is open and focus is on nothing.
+    await page.evaluate(() => switchView());
+    await page.getByRole('button', { name: /Mail in the second inbox/ }).click();
+    await page.locator('.reader').getByRole('heading', { name: 'Mail in the second inbox', exact: true }).waitFor();
+    await page.evaluate(() => { document.activeElement.blur(); switchView(); });
+    await page.getByText('Sent mail', { exact: true }).waitFor();
+    assert.notEqual(await focused(page), 'row Sent from the second inbox', 'switching lists with a message open does not focus the other list');
     // Loading older mail from the keyboard puts focus on the first message it added.
     await page.getByRole('button', { name: 'Lock', exact: true }).click();
     await page.getByRole('textbox', { name: 'Inbox address' }).fill('first.example.test');
