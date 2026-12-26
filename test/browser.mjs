@@ -109,6 +109,9 @@ try {
   assert.ok(!(await page.getByRole('button', { name: /Your new inbox is ready/ }).innerText()).includes('📎'));
   assert.ok((await page.getByRole('button', { name: /Notes from our project review/ }).innerText()).includes('📎1'));
   assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), true);
+  // The demo says it is read only in plain text, not as a button that cannot be pressed.
+  assert.equal(await page.getByRole('button', { name: 'Read-only demo' }).count(), 0);
+  assert.equal(await page.locator('header').getByText('Read-only demo', { exact: true }).evaluate((node) => node.matches('span.muted')), true);
   if (process.env.SCREENSHOT_PATH) await page.screenshot({ path: process.env.SCREENSHOT_PATH, type: 'jpeg', quality: 88 });
   // The view buttons show which one is on, to the eye and to a screen reader.
   const views = () => page.evaluate(() => ['Formatted', 'Plain text'].map((name) => {

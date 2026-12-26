@@ -345,7 +345,9 @@ function render() {
         catch (error) { report(error); }
       } })] : []),
       who ? el('button', { textContent: 'Sign out', onclick: signOut })
-        : el('button', { textContent: demoMessages ? 'Read-only demo' : 'Lock', disabled: !!demoMessages, onclick: () => { sessionStorage.removeItem('mail-password'); password = ''; login(); } })));
+        // The demo has nothing to lock: it says it is read only, as text rather than a button that cannot be pressed.
+        : demoMessages ? el('span', { className: 'muted', textContent: 'Read-only demo' })
+        : el('button', { textContent: 'Lock', onclick: () => { sessionStorage.removeItem('mail-password'); password = ''; login(); } })));
   app.replaceChildren(header, ...(demoMessages ? [el('p', { className: 'demo-notice', textContent: 'Fictional messages for this public demo. No connection to the EvolveTech mailbox.' })] : []), el('p', { id: 'mail-notice', className: 'notice muted', role: 'status', ariaLive: 'polite', textContent: notice }), el('div', { className: 'layout' }, list, reader));
   renderList();
   list.scrollTop = scrolled;
