@@ -226,6 +226,9 @@ try {
   const saved = kb.waitForEvent('download');
   await kb.keyboard.press('Enter');
   assert.equal((await saved).suggestedFilename(), 'project-notes.txt');
+  // The page says so too, in its status line, which a screen reader reads out when it changes.
+  assert.deepEqual(await kb.locator('#mail-notice').evaluate((n) => [n.textContent, n.role, n.ariaLive, n.checkVisibility()]),
+    ['Saving project-notes.txt to your downloads.', 'status', 'polite', true]);
   await pressUntil('Shift+Tab', 'BUTTON ← Inbox');
   await kb.keyboard.press('Enter');
   assert.equal(await focused(), 'row Notes from our project review', 'going back returns focus to the message that was open');

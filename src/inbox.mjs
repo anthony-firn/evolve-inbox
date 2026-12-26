@@ -542,7 +542,9 @@ async function open(id, moveFocus = true) {
     // from an email could run script here. Octet-stream is always downloaded; the filename keeps its extension.
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     attachmentUrls.push(url);
-    atts.append(el('a', { href: url, download: a.filename, textContent: '📎 ' + a.filename + ' (' + size(a.size || bytes.length) + ')' }));
+    // The browser's own download notice may be easy to miss, so the status line says that the file is being saved.
+    atts.append(el('a', { href: url, download: a.filename, textContent: '📎 ' + a.filename + ' (' + size(a.size || bytes.length) + ')',
+      onclick: () => announce('Saving ' + a.filename + ' to your downloads.') }));
   }
   reader.replaceChildren(
     el('div', { className: 'row' },
