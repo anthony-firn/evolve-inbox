@@ -64,13 +64,15 @@ export async function readIncoming(req, signingKey = '') {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) throw new InvalidMail('A parsed email object is required.');
   if (msg.recipients != null && (!Array.isArray(msg.recipients) || msg.recipients.some((v) => typeof v !== 'string'))) throw new InvalidMail('Recipients must be an array of email addresses.');
   if (msg.attachments != null && !Array.isArray(msg.attachments)) throw new InvalidMail('Attachments must be an array.');
+  const subject = text(msg.subject);
   const item = {
     receivedAt: Date.now(), date: text(msg.date), messageId: text(msg.messageId),
     from: addresses(msg.from), to: addresses(msg.to), cc: addresses(msg.cc),
     recipients: msg.recipients ?? [], replyTo: addresses(msg.replyTo),
     // For reply threading. mailparser gives one string or an array; anything else is ignored, never refused.
     references: [msg.references].flat().filter((v) => typeof v === 'string').join(' ').slice(0, 20_000),
-    subject: text(msg.subject) || '(no subject)', text: text(msg.text),
+    // A subject of only spaces counts as none. Any other is kept as sent.
+    subject: subject.trim() ? subject : '(no subject)', text: text(msg.text),
     // mailparser also uses false when a message has no HTML alternative.
     html: msg.html === false ? '' : text(msg.html),
     // signed: true only when a valid signature over this body was checked. Without one, anyone holding the hook URL could

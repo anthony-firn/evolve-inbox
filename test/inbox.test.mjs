@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { createInbox, renderPage } from '../src/inbox.mjs';
+import { line, metadata } from '../src/mail-store.mjs';
 
 function fixture(settings = { MAIL_PASSWORD: 'test-password', MAIL_HOOK_SECRET: 'test-hook-secret' }, customize = (store) => store) {
   const data = new Map();
@@ -67,6 +68,17 @@ test('an inbound message retains its text, HTML, attachment and reported sender 
   assert.equal(message.html, inbound.html);
   assert.deepEqual(message.auth, { spf: 'pass', dkim: 'pass', dmarc: 'pass' });
   assert.equal(Buffer.from(message.attachments[0].data, 'base64').toString(), 'hello');
+});
+
+test('a subject of only spaces is stored and listed as (no subject)', async () => {
+  const { request, data } = fixture();
+  assert.equal((await request('/hook/test-hook-secret', { method: 'POST', body: { messageId: '<blank@example.org>', subject: ' \t\n ', text: 'Hello' } })).status, 200);
+  const [listed] = await (await request('/api/messages')).json();
+  assert.equal(listed.subject, '(no subject)');
+  assert.equal((await (await request('/api/messages/' + listed.id)).json()).subject, '(no subject)');
+  // Mail stored before this lists with an empty subject, which the reader shows as (no subject).
+  assert.equal(metadata({ ...data.get('msg/' + listed.id), subject: ' \t ' }).subject, '');
+  assert.equal(line('  Hello \n there  ', 200), 'Hello there');
 });
 
 test('deletion needs authentication and removes only the selected message', async () => {

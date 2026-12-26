@@ -299,6 +299,21 @@ try {
   await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
   await kb.keyboard.press('Enter');
   await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
+  // A subject of only spaces reads the same, in the list, the heading and a reply.
+  await kb.evaluate(() => { demoMessages[2].subject = ' \t '; });
+  await pressUntil('Shift+Tab', 'BUTTON Refresh');
+  await kb.keyboard.press('Enter');
+  await pressUntil('Tab', 'row (no subject)');
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
+  assert.equal(await focused(), 'H2 (no subject)');
+  await pressUntil('Shift+Tab', 'BUTTON Reply');
+  await kb.keyboard.press('Enter');
+  await kb.getByText('Replying to: (no subject)', { exact: true }).waitFor();
+  assert.equal(await kb.getByRole('textbox', { name: 'Subject' }).inputValue(), 'Re: (no subject)');
+  await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
   // The wide demo opens its first inbox message beside the Sent list too. Cancel on a reply to it reopens that inbox
   // message, wherever the list is.
   await pressUntil('Shift+Tab', 'BUTTON Sent');

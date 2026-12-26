@@ -287,6 +287,8 @@ test('replies and follow-ups thread on the IDs recipients saw', async () => {
   const blank = (await t.inbox()).find((m) => m.subject === 'Blank');
   t.store.data.set('msg/' + blank.id, { ...t.store.data.get('msg/' + blank.id), subject: '' });
   assert.equal((await t.send({ review: true, inReplyTo: blank.id })).data.message.replyingTo, '(no subject)');
+  t.store.data.set('msg/' + blank.id, { ...t.store.data.get('msg/' + blank.id), subject: ' \t ' });
+  assert.equal((await t.send({ review: true, inReplyTo: blank.id })).data.message.replyingTo, '(no subject)', 'a subject of only spaces');
   assert.deepEqual(reply.headers, { 'In-Reply-To': '<orig@example.org>', References: '<root@example.org> <mid@example.org> <orig@example.org>' });
   const { record } = (await t.send({ inReplyTo: original.id, subject: 'Re: Plans', text: 'Sounds good.' })).data;
   assert.deepEqual(t.calls[0].body.headers, { 'Message-ID': record.messageId, 'In-Reply-To': '<orig@example.org>', References: '<root@example.org> <mid@example.org> <orig@example.org>' });

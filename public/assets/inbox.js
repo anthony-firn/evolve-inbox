@@ -30,8 +30,9 @@ let sent = [];
 let draft = null;
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); for (const k of kids) n.append(k); return n; };
 const when = (t) => new Date(t).toLocaleString();
-// The inbox stores "(no subject)" for mail without one; mail from elsewhere may arrive with an empty subject.
-const subjectOf = (m) => m.subject || '(no subject)';
+// The inbox stores "(no subject)" for mail without one; mail from elsewhere may arrive with an empty subject, or one of
+// only spaces.
+const subjectOf = (m) => String(m.subject ?? '').trim() || '(no subject)';
 const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const releaseAttachments = () => { attachmentUrls.forEach((url) => URL.revokeObjectURL(url)); attachmentUrls = []; };
 function addressesIn(value) {

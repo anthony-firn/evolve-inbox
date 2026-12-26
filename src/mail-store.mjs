@@ -28,7 +28,8 @@ export const wellFormed = (value) => value.toWellFormed?.() ??
 
 // Listing fields come from the sender. One line of at most `max` characters each keeps an entry under
 // about 2.5 KB of JSON, so a few huge headers cannot break the 2,000-entry list. The message keeps the full values.
-export const line = (value, max) => wellFormed(value.replace(/[\s\p{Cc}]+/gu, ' ').slice(0, max));
+// Trimmed, so a value of only spaces is empty and falls back like a missing one.
+export const line = (value, max) => wellFormed(value.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, max));
 
 export function metadata(item) {
   return {
