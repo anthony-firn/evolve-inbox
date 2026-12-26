@@ -225,6 +225,14 @@ try {
   await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
   await kb.keyboard.press('Enter');
   assert.equal(await focused(), 'BUTTON Compose', 'Cancel on a new message returns to Compose');
+  // A message without a subject reads "(no subject)" in the list and in its heading, so the focused heading has a name.
+  await kb.evaluate(() => { demoMessages[2].subject = ''; });
+  await pressUntil('Shift+Tab', 'BUTTON Refresh');
+  await kb.keyboard.press('Enter');
+  await pressUntil('Tab', 'row (no subject)');
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
+  assert.equal(await focused(), 'H2 (no subject)');
   await kb.close();
 
   const live = await context.newPage();

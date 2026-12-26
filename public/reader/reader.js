@@ -30,6 +30,8 @@ let sent = [];
 let draft = null;
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); for (const k of kids) n.append(k); return n; };
 const when = (t) => new Date(t).toLocaleString();
+// The inbox stores "(no subject)" for mail without one; mail from elsewhere may arrive with an empty subject.
+const subjectOf = (m) => m.subject || '(no subject)';
 const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const releaseAttachments = () => { attachmentUrls.forEach((url) => URL.revokeObjectURL(url)); attachmentUrls = []; };
 function addressesIn(value) {
@@ -232,7 +234,7 @@ async function open(id, moveFocus = true) {
   const toggles = el('div', { className: 'row' });
   if (m.html) toggles.append(el('button', { textContent: 'Formatted', onclick: showHtml }), el('button', { textContent: 'Plain text', onclick: showText }));
   // Focus can move to the heading; from there Tab reaches the attachments first, then the view buttons and the message.
-  const heading = el('h2', { textContent: m.subject, tabIndex: -1 });
+  const heading = el('h2', { textContent: subjectOf(m), tabIndex: -1 });
   const atts = el('div', { className: 'row' });
   for (const a of m.attachments || []) {
     const bytes = Uint8Array.from(atob(a.data || ''), (c) => c.charCodeAt(0));
@@ -292,7 +294,7 @@ function renderList(list = document.querySelector('.message-list')) {
   if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: messages.length ? 'No messages match your search.' : 'No mail yet. ' + (mailDomain ? 'Configure forwarding for ' + mailDomain + ', then send a message from another account.' : 'Configure your domain’s forwarding, then send a message from another account.') }));
   for (const m of filtered) {
     list.append(el('button', { className: 'item', key: rowKey(m.id), onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
-      el('strong', { textContent: m.subject }),
+      el('strong', { textContent: subjectOf(m) }),
       el('span', { className: 'muted', textContent: m.from + ' → ' + m.to }), el('br'),
       el('span', { className: 'muted', textContent: when(m.receivedAt) + (m.attachments ? ' · 📎' + m.attachments : '') }), el('br'),
       el('span', { className: 'muted', textContent: m.preview })));
@@ -369,7 +371,7 @@ function renderSent(list, terms) {
   if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: sent.length ? 'No sent mail matches your search.' : 'Nothing sent yet.' }));
   for (const m of filtered) {
     list.append(el('button', { className: 'item', key: rowKey(m.id), onclick: () => leaveDraft() && openSent(m.id), ariaCurrent: String(m.id === current) },
-      el('strong', { textContent: m.subject }),
+      el('strong', { textContent: subjectOf(m) }),
       el('span', { className: 'muted', textContent: 'To: ' + m.to.concat(m.cc || []).join(', ') }), el('br'),
       el('span', { className: 'muted', textContent: when(m.createdAt) + ' ' }), statusBadge(m)));
   }
@@ -391,7 +393,7 @@ async function openSent(id) {
     const m = await api('sent/' + id);
     if (version !== viewVersion) return;
     const names = (list) => (list || []).join(', ');
-    const heading = el('h2', { textContent: m.subject, tabIndex: -1 });
+    const heading = el('h2', { textContent: subjectOf(m), tabIndex: -1 });
     reader.replaceChildren(
       el('div', { className: 'row' }, toList(), canSend() ? el('button', { textContent: 'Follow up', onclick: () => compose({ to: names(m.to), cc: names(m.cc),
         subject: reSubject(m.subject), inReplyTo: m.id, replyingTo: m.subject }) }) : ''),
