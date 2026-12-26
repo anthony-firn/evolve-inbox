@@ -33,6 +33,11 @@ const when = (t) => new Date(t).toLocaleString();
 // The inbox stores "(no subject)" for mail without one; mail from elsewhere may arrive with an empty subject, or one of
 // only spaces.
 const subjectOf = (m) => String(m.subject ?? '').trim() || '(no subject)';
+// Text from mail shown in the page's own lines, such as a file name: control and format characters are dropped, since
+// they can hide or reorder what follows (U+202E shows "gpj.exe" as "exe.jpg"), and runs of space become one.
+const clean = (value) => String(value ?? '').replace(/\p{Cf}+/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+// A cleaned name, at most about 80 characters.
+const shortName = (value, max = 80) => { const chars = [...(clean(value) || 'attachment')]; return chars.length > max ? chars.slice(0, max - 3).join('') + '...' : chars.join(''); };
 const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const releaseAttachments = () => { attachmentUrls.forEach((url) => URL.revokeObjectURL(url)); attachmentUrls = []; };
 function addressesIn(value) {
@@ -281,8 +286,10 @@ async function open(id, moveFocus = true) {
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     attachmentUrls.push(url);
     // The browser's own download notice may be easy to miss, so the status line says that the file is being saved.
-    atts.append(el('a', { href: url, download: a.filename, textContent: '📎 ' + a.filename + ' (' + size(a.size || bytes.length) + ')',
-      onclick: () => announce('Saving ' + a.filename + ' to your downloads.') }));
+    // The name is the sender's text: quoted, cleaned and cut short where the page shows it, and cleaned for saving.
+    const name = shortName(a.filename);
+    atts.append(el('a', { href: url, download: clean(a.filename) || 'attachment', textContent: '📎 ' + name + ' (' + size(a.size || bytes.length) + ')',
+      onclick: () => announce('Saving "' + name + '" to your downloads.') }));
   }
   reader.replaceChildren(
     el('div', { className: 'row' },

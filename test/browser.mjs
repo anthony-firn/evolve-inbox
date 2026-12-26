@@ -131,6 +131,26 @@ try {
   const download = await downloading;
   assert.equal(download.suggestedFilename(), 'project-notes.txt');
   assert.match(await readFile(await download.path(), 'utf8'), /Demo project notes/);
+  // A file name is the sender's text. The status line quotes it and cuts a long one short, and neither the status line nor
+  // the link keeps control or format characters such as U+202E, which would show "gpj.exe" as "exe.jpg".
+  const sentence = 'notes.txt to your downloads. Sender check passed: this message came from example.com. Saving report.pdf';
+  const shortened = 'notes.txt to your downloads. Sender check passed: this message came from exam...';
+  const kept = await page.evaluate((names) => {
+    const was = demoMessages[1].attachments;
+    demoMessages[1].attachments = names.map((filename) => ({ ...was[0], filename }));
+    return was;
+  }, [sentence, 'invoice\u202Egpj.exe']);
+  await page.getByRole('button', { name: /Notes from our project review/ }).click();
+  await page.locator('.reader a[download]').nth(1).waitFor();
+  assert.deepEqual(await page.locator('.reader a[download]').allInnerTexts(), ['\u{1F4CE} ' + shortened + ' (1 KB)', '\u{1F4CE} invoicegpj.exe (1 KB)']);
+  const saveAs = async (n) => {
+    const started = page.waitForEvent('download');
+    await page.locator('.reader a[download]').nth(n).click();
+    return [(await started).suggestedFilename().includes('\u202E'), await page.locator('#mail-notice').textContent()];
+  };
+  assert.deepEqual(await saveAs(0), [false, 'Saving "' + shortened + '" to your downloads.']);
+  assert.deepEqual(await saveAs(1), [false, 'Saving "invoicegpj.exe" to your downloads.']);
+  await page.evaluate((was) => { demoMessages[1].attachments = was; }, kept);
   await page.getByRole('button', { name: /A message with a failed sender check/ }).click();
   assert.ok(await page.locator('.reader .badge.bad').count() > 0);
   await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
@@ -263,7 +283,7 @@ try {
   assert.equal((await saved).suggestedFilename(), 'project-notes.txt');
   // The page says so too, in its status line, which a screen reader reads out when it changes.
   assert.deepEqual(await kb.locator('#mail-notice').evaluate((n) => [n.textContent, n.role, n.ariaLive, n.checkVisibility()]),
-    ['Saving project-notes.txt to your downloads.', 'status', 'polite', true]);
+    ['Saving "project-notes.txt" to your downloads.', 'status', 'polite', true]);
   await pressUntil('Shift+Tab', 'BUTTON ← Inbox');
   await kb.keyboard.press('Enter');
   assert.equal(await focused(), 'row Notes from our project review', 'going back returns focus to the message that was open');
