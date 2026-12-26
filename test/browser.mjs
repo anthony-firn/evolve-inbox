@@ -339,6 +339,19 @@ try {
   await live.getByRole('heading', { name: 'Example Mail inbox (2)', exact: true }).waitFor();
   assert.equal(await focused(live), 'row Your new inbox is ready', 'after Delete, focus moves to the row that took its place in the list as shown');
   await live.getByRole('searchbox', { name: 'Search mail' }).fill('');
+  // Cancel on a reply whose message loads late: another message opened meanwhile keeps focus.
+  await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
+  await live.getByRole('button', { name: 'Reply', exact: true }).click();
+  let releaseReopen;
+  const reopen = new Promise((resolve) => { releaseReopen = resolve; });
+  await live.route('**/mail/api/messages/demo-welcome-001', (route) => releaseReopen(route), { times: 1 });
+  await live.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const reopenRoute = await reopen;
+  await live.getByRole('button', { name: /Notes from our project review/ }).click();
+  await live.locator('.reader').getByRole('heading', { name: 'Notes from our project review', exact: true }).waitFor();
+  await reopenRoute.fulfill({ json: messages[0] });
+  await live.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(await focused(live), 'H2 Notes from our project review', 'a late Cancel does not move focus');
 
   // Reply with the sender's own Resend key: review first, then send. The key stays in page memory, never in browser storage.
   await live.getByRole('button', { name: /Your new inbox is ready/ }).click();

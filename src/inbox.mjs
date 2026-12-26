@@ -706,7 +706,14 @@ async function openSent(id) {
 async function cancelDraft() {
   const origin = draft && draft.origin;
   const opener = !origin ? 'Compose' : origin.list === 'sent' ? 'Follow up' : 'Reply';
-  if (origin) { draft = null; await (origin.list === 'sent' ? openSent : open)(origin.id); } else back();
+  if (origin) {
+    draft = null;
+    const opening = (origin.list === 'sent' ? openSent : open)(origin.id);
+    const version = viewVersion;
+    await opening;
+    // Something else was opened or shown while the message loaded: focus belongs to that now.
+    if (version !== viewVersion) return;
+  } else back();
   if (focusFree(document.querySelector('.reader'))) [...app.querySelectorAll('button')].find((button) => button.textContent === opener)?.focus();
 }
 
