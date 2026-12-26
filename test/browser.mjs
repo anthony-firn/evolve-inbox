@@ -156,6 +156,21 @@ try {
   await small.getByRole('button', { name: /Notes from our project review/ }).tap();
   await small.locator('.reader').getByRole('heading', { name: 'Notes from our project review', exact: true }).waitFor();
   assert.equal(await small.locator('.list').isVisible(), false);
+  // On a phone, a formatted message shows Plain text: one tap away, or two Tabs from the heading by keyboard.
+  await small.getByRole('button', { name: '\u2190 Inbox', exact: true }).tap();
+  await small.getByRole('button', { name: /Your new inbox is ready/ }).tap();
+  await small.getByRole('button', { name: 'Plain text', exact: true }).tap();
+  assert.match(await small.locator('.reader pre').innerText(), /Hi Morgan/);
+  const active = () => small.evaluate(() => document.activeElement.textContent);
+  await small.getByRole('button', { name: '\u2190 Inbox', exact: true }).tap();
+  assert.match(await active(), /^Your new inbox is ready/);
+  await small.keyboard.press('Enter');
+  await small.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+  await small.keyboard.press('Tab');
+  await small.keyboard.press('Tab');
+  assert.equal(await active(), 'Plain text');
+  await small.keyboard.press('Enter');
+  assert.match(await small.locator('.reader pre').innerText(), /Hi Morgan/);
   await phone.close();
 
   // Keyboard only: opening a message moves focus to its heading, its attachment is the next Tab, and going back to the
