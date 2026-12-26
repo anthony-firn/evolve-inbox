@@ -253,12 +253,13 @@ async function open(id, moveFocus = true) {
         try {
           await api('messages/' + id, { method: 'DELETE' });
           if (version !== viewVersion) return;
-          const at = messages.findIndex((message) => message.id === id);
+          // Focus goes on to the row that takes its place in the list as shown, which a search or filter may narrow.
+          const rows = [...document.querySelectorAll('.message-list .item')];
+          const at = rows.findIndex((row) => row.key === rowKey(id));
+          const next = at < 0 ? null : (rows[at + 1] || rows[at - 1] || null);
           messages = messages.filter((message) => message.id !== id);
           back();
-          // Focus goes on to the message that took its place in the list.
-          const next = messages[Math.min(at, messages.length - 1)];
-          if (next && focusFree(document.querySelector('.reader'))) rowFor(rowKey(next.id))?.focus();
+          if (next && focusFree(document.querySelector('.reader'))) rowFor(next.key)?.focus();
           announce('Message deleted.');
           await load();
         } catch (error) { report(error); }

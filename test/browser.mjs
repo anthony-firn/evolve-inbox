@@ -297,9 +297,12 @@ try {
   await live.route('**/mail/api/messages/demo-checks-003', (route) => route.fulfill({ status: 503, json: { error: 'Delete failed; please retry.' } }), { times: 1 });
   await live.getByRole('button', { name: 'Delete', exact: true }).click();
   await live.getByText('Delete failed; please retry.', { exact: true }).waitFor();
+  // A search hides "Notes from our project review", the next message in the whole inbox: focus goes to the row shown.
+  await live.getByRole('searchbox', { name: 'Search mail' }).fill('hello@example.com');
   await live.getByRole('button', { name: 'Delete', exact: true }).click();
   await live.getByRole('heading', { name: 'Example Mail inbox (2)', exact: true }).waitFor();
-  assert.equal(await focused(live), 'row Notes from our project review', 'after Delete, focus moves to the message that took its place');
+  assert.equal(await focused(live), 'row Your new inbox is ready', 'after Delete, focus moves to the row that took its place in the list as shown');
+  await live.getByRole('searchbox', { name: 'Search mail' }).fill('');
 
   // Reply with the sender's own Resend key: review first, then send. The key stays in page memory, never in browser storage.
   await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
