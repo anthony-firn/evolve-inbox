@@ -200,6 +200,8 @@ try {
   assert.match(await active(), /^Your new inbox is ready/);
   await small.keyboard.press('Enter');
   await small.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+  assert.deepEqual(await small.evaluate(() => [document.activeElement.tagName, document.activeElement.textContent]), ['H2', 'Your new inbox is ready'],
+    'the Tabs start from the message heading');
   await small.keyboard.press('Tab');
   await small.keyboard.press('Tab');
   assert.equal(await active(), 'Plain text');
