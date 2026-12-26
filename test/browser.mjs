@@ -233,6 +233,20 @@ try {
   await kb.keyboard.press('Enter');
   await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
   assert.equal(await focused(), 'H2 (no subject)');
+  // The wide demo opens its first inbox message beside the Sent list too. Cancel on a reply to it reopens that inbox
+  // message, wherever the list is.
+  await pressUntil('Shift+Tab', 'BUTTON Sent');
+  await kb.keyboard.press('Enter');
+  await kb.getByText('Sent mail', { exact: true }).waitFor();
+  await pressUntil('Shift+Tab', 'BUTTON Refresh');
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
+  await pressUntil('Tab', 'BUTTON Reply');
+  await kb.keyboard.press('Enter');
+  await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
+  assert.equal(await focused(), 'BUTTON Reply', 'Cancel reopens the inbox message beside the Sent list');
   await kb.close();
 
   const live = await context.newPage();

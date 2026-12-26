@@ -530,7 +530,7 @@ async function open(id, moveFocus = true) {
   reader.replaceChildren(
     el('div', { className: 'row' },
       el('button', { textContent: '← Inbox', onclick: back }),
-      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: replyAddresses(m), subject: reSubject(m.subject || ''), inReplyTo: m.id, replyingTo: m.subject }) }) : '',
+      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: replyAddresses(m), subject: reSubject(m.subject || ''), inReplyTo: m.id, replyingTo: m.subject, origin: { list: 'inbox', id: m.id } }) }) : '',
       who && who.role !== 'admin' ? '' : el('button', { textContent: 'Delete', disabled: !!demoMessages, title: demoMessages ? 'Read-only demonstration' : '', onclick: async (event) => {
         if (!confirm('Delete this message?')) return;
         const button = event.currentTarget;
@@ -679,7 +679,7 @@ async function openSent(id) {
     const heading = el('h2', { textContent: subjectOf(m), tabIndex: -1 });
     reader.replaceChildren(
       el('div', { className: 'row' }, toList(), canSend() ? el('button', { textContent: 'Follow up', onclick: () => compose({ to: names(m.to), cc: names(m.cc),
-        subject: reSubject(m.subject), inReplyTo: m.id, replyingTo: m.subject }) }) : ''),
+        subject: reSubject(m.subject), inReplyTo: m.id, replyingTo: m.subject, origin: { list: 'sent', id: m.id } }) }) : ''),
       heading,
       el('div', { className: 'meta' },
         el('span', { textContent: 'From: ' + m.from }),
@@ -701,12 +701,12 @@ async function openSent(id) {
   }
 }
 
-// Cancel goes back to where the draft began: a reply to the message it answers, with focus on Reply (Follow up in Sent),
-// a new message to the list, with focus on Compose.
+// Cancel goes back to where the draft began: a reply to the message it answers, which the draft records with its list,
+// with focus on Reply (Follow up for sent mail); a new message to the list, with focus on Compose.
 async function cancelDraft() {
-  const replyTo = draft && draft.inReplyTo;
-  const opener = !replyTo ? 'Compose' : view === 'sent' ? 'Follow up' : 'Reply';
-  if (replyTo) { draft = null; await (view === 'sent' ? openSent : open)(replyTo); } else back();
+  const origin = draft && draft.origin;
+  const opener = !origin ? 'Compose' : origin.list === 'sent' ? 'Follow up' : 'Reply';
+  if (origin) { draft = null; await (origin.list === 'sent' ? openSent : open)(origin.id); } else back();
   if (focusFree(document.querySelector('.reader'))) [...app.querySelectorAll('button')].find((button) => button.textContent === opener)?.focus();
 }
 
