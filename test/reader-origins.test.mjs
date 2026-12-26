@@ -90,4 +90,5 @@ test('the reader is published with headers that stop other sites framing it', as
   assert.ok(headers.includes('  X-Frame-Options: DENY\n'));
   // The page connects over https, or http on the loopback hosts it accepts.
   assert.match(meta, /connect-src https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*;/);
+  assert.match(meta, /; require-trusted-types-for 'script'; trusted-types mail-frame$/);
 });

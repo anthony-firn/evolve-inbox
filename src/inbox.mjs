@@ -97,7 +97,8 @@ export function createInbox({
           'Content-Type': 'text/html; charset=utf-8',
           // Messages are untrusted: they're shown as text, or as HTML in a sandboxed frame that inherits this policy,
           // so remote images, trackers and scripts in an email never load.
-          'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${script}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+          // Trusted Types: the only HTML the script writes goes through its mail-frame policy into the sandboxed frame.
+          'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${script}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types mail-frame`,
           'Referrer-Policy': 'no-referrer',
         },
       });
@@ -301,6 +302,10 @@ export function renderPage({ label = 'Evolve Inbox', domain = '', demoMessages =
 <div id="app"></div>
 <script>
 const app = document.getElementById('app');
+// The page's one Trusted Types policy. It is used only for the sandboxed message frame, and what it returns always starts
+// with that frame's own restrictive policy. Browsers without Trusted Types get the same function.
+const frameHtml = { createHTML: (html) => '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:;">' + html };
+const mailFrame = window.trustedTypes ? trustedTypes.createPolicy('mail-frame', frameHtml) : frameHtml;
 const demoMessages = ${asScript(demoMessages)};
 const mailboxLabel = ${asScript(label)};
 const mailDomain = ${asScript(domain)};
@@ -490,7 +495,7 @@ async function open(id) {
   const showHtml = () => {
     // A sandboxed frame with no scripts; it inherits this page's policy, so remote images and trackers don't load.
     const frame = el('iframe', { sandbox: '', title: 'Message' });
-    frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:;">' + m.html;
+    frame.srcdoc = mailFrame.createHTML(m.html);
     body.replaceChildren(frame);
   };
   const toggles = el('div', { className: 'row' });

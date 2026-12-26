@@ -1,4 +1,8 @@
 const app = document.getElementById('app');
+// The page's one Trusted Types policy. It is used only for the sandboxed message frame, and what it returns always starts
+// with that frame's own restrictive policy. Browsers without Trusted Types get the same function.
+const frameHtml = { createHTML: (html) => '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:;">' + html };
+const mailFrame = window.trustedTypes ? trustedTypes.createPolicy('mail-frame', frameHtml) : frameHtml;
 const demoMessages = null;
 const mailboxLabel = "Evolve Inbox";
 const mailDomain = "";
@@ -209,7 +213,7 @@ async function open(id) {
   const showHtml = () => {
     // A sandboxed frame with no scripts; it inherits this page's policy, so remote images and trackers don't load.
     const frame = el('iframe', { sandbox: '', title: 'Message' });
-    frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:;">' + m.html;
+    frame.srcdoc = mailFrame.createHTML(m.html);
     body.replaceChildren(frame);
   };
   const toggles = el('div', { className: 'row' });

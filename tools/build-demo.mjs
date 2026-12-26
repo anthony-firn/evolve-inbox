@@ -23,7 +23,7 @@ const readerScript = /<script>([\s\S]*?)<\/script>/.exec(reader);
 await writeFile(out + '/reader/reader.js', readerScript[1].trim() + '\n');
 // Any https inbox may be opened; nothing else loads. http only on the loopback hosts the reader accepts for development.
 const readerPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https: http://localhost:* " +
-  "http://127.0.0.1:*; img-src data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'";
+  "http://127.0.0.1:*; img-src data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types mail-frame";
 reader = reader.replace(/<style>[\s\S]*?<\/style>/, '<link rel="stylesheet" href="../assets/inbox.css">')
   .replace(readerScript[0], '<script src="./reader.js" defer></script>')
   // The policy comes first so it covers everything the page loads, wherever the page is hosted.

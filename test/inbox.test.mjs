@@ -96,6 +96,11 @@ test('the live reader sends restrictive headers and never embeds credentials or 
   const policy = page.headers.get('Content-Security-Policy');
   assert.ok(policy.includes(`script-src 'sha256-${createHash('sha256').update(script).digest('base64')}';`));
   assert.doesNotMatch(policy, /script-src[^;]*unsafe-inline/);
+  // Trusted Types: one policy, and the script uses it once, for the sandboxed frame's srcdoc.
+  assert.match(policy, /; require-trusted-types-for 'script'; trusted-types mail-frame$/);
+  assert.equal(script.match(/createPolicy\(/g).length, 1);
+  assert.deepEqual(script.match(/mailFrame\.createHTML\([^)]*\)/g), ['mailFrame.createHTML(m.html)']);
+  assert.match(script, /frame\.srcdoc = mailFrame\.createHTML\(m\.html\);/);
   // Attachments are always downloaded, never rendered with the sender's content type.
   assert.match(text, /new Blob\(\[bytes\], \{ type: 'application\/octet-stream' \}\)/);
 });

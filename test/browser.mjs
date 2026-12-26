@@ -153,8 +153,16 @@ try {
   await opened.goto(hostile).catch(() => { /* Chromium starts a download instead of rendering it. */ });
   assert.notEqual(await opened.title(), 'executed', 'an attachment opened in a tab cannot run script in the inbox origin');
   await opened.close();
-  // The reader's policy allows only its own script, so injected inline scripts do not run.
-  assert.equal(await live.evaluate(() => { const s = document.createElement('script'); s.textContent = 'window.injected = true'; document.body.append(s); return window.injected; }), undefined);
+  // The reader's policy allows only its own script, so injected inline scripts do not run. Trusted Types already refuse
+  // script text as a string, so the text goes in as a node.
+  assert.equal(await live.evaluate(() => { const s = document.createElement('script'); s.append('window.injected = true'); document.body.append(s); return window.injected; }), undefined);
+  // Trusted Types: no HTML sink takes a string, and no second policy can be made. Mail still renders in its frame.
+  const sink = () => { try { document.createElement('div').innerHTML = '<b>x</b>'; return 'assigned'; } catch (error) { return error.name; } };
+  const policy = (name) => { try { trustedTypes.createPolicy(name, { createHTML: (s) => s }); return 'created'; } catch (error) { return error.name; } };
+  assert.deepEqual([await live.evaluate(sink), await live.evaluate(policy, 'other'), await live.evaluate(policy, 'mail-frame')], ['TypeError', 'TypeError', 'TypeError']);
+  await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
+  await live.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+  assert.ok((await live.locator('iframe').getAttribute('srcdoc')).startsWith('<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;;'));
   await live.getByRole('button', { name: '← Inbox', exact: true }).click();
 
   // Force the first message response to arrive after the second selection.
@@ -368,6 +376,9 @@ try {
     assert.deepEqual(await page.evaluate(() => [sessionStorage.getItem('mail-node'), sessionStorage.getItem('mail-password'), localStorage.length]), [inboxAddress, null, 0],
       'the reader keeps the inbox address for this tab and the password only in memory');
     assert.ok(!page.url().includes('browser-test-password'));
+    await page.getByRole('button', { name: /Your new inbox is ready/ }).click();
+    await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+    assert.deepEqual([await page.evaluate(sink), await page.evaluate(policy, 'other')], ['TypeError', 'TypeError'], 'the reader enforces Trusted Types');
     // Sending works from a listed reader, with the password and the sender's own key in each request.
     await page.getByRole('button', { name: 'Compose', exact: true }).click();
     await page.getByRole('textbox', { name: 'To' }).fill('sam@example.net');

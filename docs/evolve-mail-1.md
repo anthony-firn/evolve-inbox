@@ -23,7 +23,8 @@ redirects, so enter the inbox's final address. The Resend key for sending works 
 
 The page sets its own Content-Security-Policy: scripts only from its own origin, and connections to any `https:` origin
 (plus `http://localhost` and `http://127.0.0.1` for development, the only `http` addresses it accepts), because it
-cannot know your inbox in advance. HTML mail opens in a sandboxed frame without scripts or remote images, as on `/mail`.
+cannot know your inbox in advance. It requires Trusted Types with the one `mail-frame` policy, as on `/mail`. HTML mail
+opens in a sandboxed frame without scripts or remote images, as on `/mail`.
 
 A page cannot stop other sites framing it from a meta tag, so the host must send headers. The build writes them to
 `public/_headers`, which Netlify applies: the same policy plus `frame-ancestors 'none'`, and `X-Frame-Options: DENY`.
