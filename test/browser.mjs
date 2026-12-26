@@ -492,8 +492,11 @@ try {
     await signIn('Avery Example');
     await page.getByText('Avery Example · admin', { exact: true }).waitFor();
     await page.getByRole('button', { name: /A message with a failed sender check/ }).click();
+    // The search shows only this message: after Delete no row is left to focus, so focus goes to the search box.
+    await page.getByRole('searchbox', { name: 'Search mail' }).fill('failed sender');
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
     await page.getByRole('heading', { name: 'Example Team inbox (2)', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), 'Search mail', 'with no row left to show, Delete focuses the search box');
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
 
     await signIn('Casey Example');

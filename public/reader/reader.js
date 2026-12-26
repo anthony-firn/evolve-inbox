@@ -255,13 +255,14 @@ async function open(id, moveFocus = true) {
         try {
           await api('messages/' + id, { method: 'DELETE' });
           if (version !== viewVersion) return;
-          // Focus goes on to the row that takes its place in the list as shown, which a search or filter may narrow.
+          // Focus goes on to the row that takes its place in the list as shown, which a search or filter may narrow. With
+          // no row left to show, as when a search matched only this message, it goes to the search box.
           const rows = [...document.querySelectorAll('.message-list .item')];
           const at = rows.findIndex((row) => row.key === rowKey(id));
           const next = at < 0 ? null : (rows[at + 1] || rows[at - 1] || null);
           messages = messages.filter((message) => message.id !== id);
           back();
-          if (next && focusFree(document.querySelector('.reader'))) rowFor(next.key)?.focus();
+          if (focusFree(document.querySelector('.reader'))) (next ? rowFor(next.key) : document.querySelector('.tools input[type="search"]'))?.focus();
           announce('Message deleted.');
           await load();
         } catch (error) { report(error); }
