@@ -427,6 +427,7 @@ try {
   assert.equal(await live.getByRole('textbox', { name: 'Subject' }).inputValue(), 'Re: (no subject)');
   await live.getByRole('button', { name: 'Cancel', exact: true }).click();
   await live.locator('.reader').getByRole('heading', { name: 'Re: Your new inbox is ready', exact: true }).waitFor();
+  assert.equal(await focused(live), 'BUTTON Follow up', 'Cancel on a follow-up returns to Follow up on its sent message');
   await live.getByRole('button', { name: 'Compose', exact: true }).click();
   await live.getByRole('textbox', { name: 'To' }).fill('sam@example.net');
   await live.getByRole('textbox', { name: 'Subject' }).fill('Hello');
