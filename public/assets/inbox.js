@@ -234,15 +234,18 @@ async function open(id, moveFocus = true) {
   const m = await api('messages/' + id);
   if (version !== viewVersion) return;
   const body = el('div');
-  const showText = () => body.replaceChildren(el('pre', { textContent: m.text || '(no text)' }));
+  const showText = () => { body.replaceChildren(el('pre', { textContent: m.text || '(no text)' })); pressed(1); };
   const showHtml = () => {
     // A sandboxed frame with no scripts; it inherits this page's policy, so remote images and trackers don't load.
     const frame = el('iframe', { sandbox: '', title: 'Message' });
     frame.srcdoc = mailFrame.createHTML(m.html);
     body.replaceChildren(frame);
+    pressed(0);
   };
-  const toggles = el('div', { className: 'row' });
-  if (m.html) toggles.append(el('button', { textContent: 'Formatted', onclick: showHtml }), el('button', { textContent: 'Plain text', onclick: showText }));
+  // The view buttons say which one is on.
+  const views = m.html ? [el('button', { textContent: 'Formatted', onclick: showHtml }), el('button', { textContent: 'Plain text', onclick: showText })] : [];
+  const pressed = (on) => views.forEach((button, i) => { button.ariaPressed = String(i === on); });
+  const toggles = el('div', { className: 'row' }, ...views);
   // Focus can move to the heading; from there Tab reaches the attachments first, then the view buttons and the message.
   const heading = el('h2', { textContent: subjectOf(m), tabIndex: -1 });
   const atts = el('div', { className: 'row' });

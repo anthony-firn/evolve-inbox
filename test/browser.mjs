@@ -109,8 +109,17 @@ try {
   assert.ok((await page.getByRole('button', { name: /Notes from our project review/ }).innerText()).includes('📎1'));
   assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), true);
   if (process.env.SCREENSHOT_PATH) await page.screenshot({ path: process.env.SCREENSHOT_PATH, type: 'jpeg', quality: 88 });
+  // The view buttons show which one is on, to the eye and to a screen reader.
+  const views = () => page.evaluate(() => ['Formatted', 'Plain text'].map((name) => {
+    const button = [...document.querySelectorAll('.reader button')].find((b) => b.textContent === name);
+    return [button.getAttribute('aria-pressed'), getComputedStyle(button).backgroundColor];
+  }));
+  const formattedOn = await views();
   await page.getByRole('button', { name: 'Plain text', exact: true }).click();
   assert.match(await page.locator('.reader pre').innerText(), /Hi Morgan/);
+  const plainOn = await views();
+  assert.deepEqual([formattedOn.map((v) => v[0]), plainOn.map((v) => v[0])], [['true', 'false'], ['false', 'true']]);
+  assert.ok(plainOn[1][1] === formattedOn[0][1] && plainOn[1][1] !== plainOn[0][1], 'the button that is on looks pressed');
   await page.getByRole('button', { name: /Notes from our project review/ }).click();
   const downloading = page.waitForEvent('download');
   await page.getByRole('link', { name: /project-notes.txt/ }).click();
