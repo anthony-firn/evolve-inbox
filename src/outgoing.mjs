@@ -365,6 +365,9 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
   async function claimCopy(s, item) {
     const config = sendSettings(setting);
     const from = item.addresses?.from;
+    // With MAIL_HOOK_SIGNING_KEY set, only a signed delivery can confirm a send. Without it no delivery is signed, and copies
+    // still confirm sends as before; the reader then shows "unsigned copy received" (docs/security.md).
+    if (setting('MAIL_HOOK_SIGNING_KEY').trim() && item.auth?.signed !== true) return false;
     if (!config || config.invalid || item.auth?.dmarc !== 'pass' || !Array.isArray(from) || from.length !== 1 ||
         ![...from, ...(item.addresses.to ?? []), ...(item.addresses.cc ?? [])].every(isAddress) ||
         lower(from[0]) !== lower(config.address)) return false;

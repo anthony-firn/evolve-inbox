@@ -179,11 +179,17 @@ const checkTitles = {
   dkim: 'DKIM checks the signing domain, which can differ from the From address',
   dmarc: 'DMARC passes only when SPF or DKIM passed for the From address domain',
 };
+// Without a webhook signature, anyone holding the hook URL could have written these results: nothing is green then.
 function authBadges(auth) {
-  return ['spf', 'dkim', 'dmarc'].map((k) => {
+  const checks = ['spf', 'dkim', 'dmarc'];
+  const signed = !!auth && auth.signed === true;
+  const badges = checks.map((k) => {
     const v = auth && auth[k];
-    return el('span', { className: 'badge ' + (v === 'pass' ? (k === 'dmarc' ? 'good' : '') : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: checkTitles[k] });
+    return el('span', { className: 'badge ' + (v === 'pass' ? (k === 'dmarc' && signed ? 'good' : '') : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: checkTitles[k] });
   });
+  if (!signed && checks.some((k) => auth && auth[k])) badges.push(el('span', { className: 'muted', textContent: 'reported, unsigned',
+    title: 'The delivery carried no webhook signature, so these results are not verified. Setting MAIL_HOOK_SIGNING_KEY makes deliveries signed.' }));
+  return badges;
 }
 
 async function open(id) {
@@ -313,7 +319,7 @@ function switchView() {
 const statusLabels = { sent: 'Sent', pending: 'Pending', unknown: 'Not confirmed', failed: 'Failed' };
 function statusBadge(m) {
   return el('span', { className: 'badge ' + (m.status === 'sent' ? 'good' : m.status === 'failed' ? 'bad' : ''),
-    textContent: (statusLabels[m.status] || 'Not confirmed') + (m.deliveredMessageId ? ', copy received' : '') });
+    textContent: (statusLabels[m.status] || 'Not confirmed') + (m.deliveredMessageId ? (m.auth && m.auth.signed === true ? ', copy received' : ', unsigned copy received') : '') });
 }
 
 function renderSent(list, terms) {

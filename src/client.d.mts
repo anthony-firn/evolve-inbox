@@ -1,4 +1,5 @@
-export interface SenderChecks { spf: string; dkim: string; dmarc: string }
+/** Results the forwarding provider reported. signed is true only when the delivery carried a valid webhook signature. */
+export interface SenderChecks { spf: string; dkim: string; dmarc: string; signed?: true }
 export interface MessageSummary {
   id: string; receivedAt: number; from: string; to: string; subject: string;
   preview: string; attachments: number; auth: SenderChecks;

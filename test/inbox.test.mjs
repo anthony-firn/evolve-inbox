@@ -239,7 +239,20 @@ test('with MAIL_HOOK_SIGNING_KEY set, only deliveries signed like Forward Email 
   }
   assert.equal(data.size, 0);
   assert.equal((await post({ 'X-Webhook-Signature': sign('test-signing-key') })).status, 200);
-  assert.equal((await (await request('/api/messages')).json())[0].subject, 'Se\u00f1al');
+  const [listed] = await (await request('/api/messages')).json();
+  assert.equal(listed.subject, 'Se\u00f1al');
+  // Only a checked signature marks the reported results as signed, in the listing and in the message.
+  assert.deepEqual(listed.auth, { dmarc: 'pass', signed: true });
+  assert.deepEqual((await (await request('/api/messages/' + listed.id)).json()).auth, { dmarc: 'pass', signed: true });
+});
+
+test('without a signing key, reported results are stored unsigned whatever the body claims', async () => {
+  const { request } = fixture();
+  const body = { subject: 'Claims to be signed', dmarc: { status: { result: 'pass' } }, signed: true, auth: { signed: true } };
+  assert.equal((await request('/hook/test-hook-secret', { method: 'POST', body })).status, 200);
+  const [listed] = await (await request('/api/messages')).json();
+  assert.deepEqual(listed.auth, { dmarc: 'pass' });
+  assert.deepEqual((await (await request('/api/messages/' + listed.id)).json()).auth, { dmarc: 'pass' });
 });
 
 test('a pasted signing key is trimmed, and a blank one leaves the check off', async () => {

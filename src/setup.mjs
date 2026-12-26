@@ -84,6 +84,9 @@ export async function diagnose(settings, { resolveMx, resolveTxt, fetch: request
   catch (error) { add(false, error.message); }
   const hasSecrets = !!settings.MAIL_PASSWORD && !!settings.MAIL_HOOK_SECRET && settings.MAIL_PASSWORD !== settings.MAIL_HOOK_SECRET;
   add(hasSecrets, hasSecrets ? 'Reader and webhook use separate secrets.' : 'Set different, nonempty MAIL_PASSWORD and MAIL_HOOK_SECRET values.');
+  // A warning, not a failure: signing needs a paid Forward Email plan. Without it the hook URL alone can add mail.
+  if ((settings.MAIL_HOOK_SIGNING_KEY ?? '').trim()) add(true, 'Deliveries must carry a valid webhook signature (MAIL_HOOK_SIGNING_KEY).');
+  else checks.push({ ok: true, warn: true, message: 'MAIL_HOOK_SIGNING_KEY is unset: anyone with the webhook URL can add mail and report SPF, DKIM and DMARC results, which the reader labels "reported, unsigned". Set it if your Forward Email plan signs webhooks (docs/setup.md).' });
   if (domain) {
     try {
       const mx = await resolveMx(domain);

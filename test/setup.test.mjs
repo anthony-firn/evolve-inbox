@@ -119,3 +119,19 @@ test('doctor recognizes throttling as protection and checks previous credentials
   assert.ok(result.some((check) => !check.ok && check.message.includes('public in DNS')));
   assert.ok(!JSON.stringify(result).includes('private-old-reader'));
 });
+
+test('doctor warns, without failing, while MAIL_HOOK_SIGNING_KEY is unset, and never prints the key', async () => {
+  const { settings } = createSetup(options);
+  const unset = await diagnostics(settings).checks;
+  const warning = unset.filter((check) => check.warn);
+  assert.equal(warning.length, 1);
+  assert.equal(warning[0].ok, true, 'a warning does not fail the doctor');
+  assert.match(warning[0].message, /MAIL_HOOK_SIGNING_KEY is unset/);
+  for (const key of ['private-signing-key', ' private-signing-key\n']) {
+    const set = await diagnostics({ ...settings, MAIL_HOOK_SIGNING_KEY: key }).checks;
+    assert.equal(set.some((check) => check.warn), false);
+    assert.ok(set.some((check) => check.ok && check.message.includes('valid webhook signature')));
+    assert.ok(!JSON.stringify(set).includes('private-signing-key'));
+  }
+  assert.ok((await diagnostics({ ...settings, MAIL_HOOK_SIGNING_KEY: '  ' }).checks).some((check) => check.warn), 'a blank key is unset');
+});

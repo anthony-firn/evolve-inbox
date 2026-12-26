@@ -73,7 +73,9 @@ export async function readIncoming(req, signingKey = '') {
     subject: text(msg.subject) || '(no subject)', text: text(msg.text),
     // mailparser also uses false when a message has no HTML alternative.
     html: msg.html === false ? '' : text(msg.html),
-    auth: { spf: result(msg.spf), dkim: result(msg.dkim), dmarc: result(msg.dmarc) },
+    // signed: true only when a valid signature over this body was checked. Without one, anyone holding the hook URL could
+    // have written these results, so the reader never shows them as verified.
+    auth: { spf: result(msg.spf), dkim: result(msg.dkim), dmarc: result(msg.dmarc), ...(key ? { signed: true } : {}) },
     // Parsed addresses for replies and for recognising our own sent mail, and the (organizational) From domain the
     // DMARC result applies to, as the provider's mailauth reports it.
     addresses: { from: parsed(msg.from), to: parsed(msg.to), cc: parsed(msg.cc), replyTo: parsed(msg.replyTo) },

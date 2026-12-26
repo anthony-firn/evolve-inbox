@@ -75,6 +75,7 @@ try {
   assert.ok(!(await page.locator('.list').innerText()).includes('[object Object]'));
   // Only DMARC ties a pass to the From domain; SPF and DKIM can pass for any domain the sender controls.
   assert.deepEqual(await page.locator('.reader .badge.good').allInnerTexts(), ['DMARC pass']);
+  assert.equal(await page.locator('.reader').getByText('reported, unsigned').count(), 0, 'a signed delivery has no unsigned label');
   assert.ok(!(await page.getByRole('button', { name: /Your new inbox is ready/ }).innerText()).includes('📎'));
   assert.ok((await page.getByRole('button', { name: /Notes from our project review/ }).innerText()).includes('📎1'));
   assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), true);
@@ -89,6 +90,12 @@ try {
   assert.match(await readFile(await download.path(), 'utf8'), /Demo project notes/);
   await page.getByRole('button', { name: /A message with a failed sender check/ }).click();
   assert.ok(await page.locator('.reader .badge.bad').count() > 0);
+  await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
+  // A DMARC pass in an unsigned delivery could have been written by anyone holding the hook URL, so it is not green.
+  await page.evaluate(() => { delete demoMessages[1].auth.signed; });
+  await page.getByRole('button', { name: /Notes from our project review/ }).click();
+  await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
+  assert.equal(await page.locator('.reader .badge.good').count(), 0);
   await page.evaluate(() => { demoMessages[0].html += '<img src="https://example.org/tracker.gif"><script>parent.__mailExecuted = true;</script>'; });
   await page.getByRole('button', { name: /Your new inbox is ready/ }).click();
   await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();

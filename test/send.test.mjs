@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { createInbox } from '../src/inbox.mjs';
 import { oidcSettings, SESSION_COOKIE } from '../src/oidc.mjs';
-import { addressesIn, deliver, replyAddresses, sendSettings } from '../src/outgoing.mjs';
+import { readIncoming } from '../src/incoming.mjs';
+import { addressesIn, createSender, deliver, replyAddresses, sendSettings } from '../src/outgoing.mjs';
 import { createPostgresStore } from '../src/postgres-store.mjs';
 import { memoryStore } from './memory-store.mjs';
 
@@ -381,6 +382,36 @@ test('a forged copy cannot confirm an unconfirmed send, whether or not the Bcc c
     assert.deepEqual([entry.status, entry.deliveredMessageId], ['unknown', undefined], copySelf);
     assert.equal((await t.inbox()).length, 3, 'forged copies are ordinary mail');
   }
+});
+
+test('with MAIL_HOOK_SIGNING_KEY set only a signed copy confirms a send; without it a copy still does, shown as unsigned', async () => {
+  const copy = { messageId: '<ses-s@delivery.example.test>', from: one('hello@example.com'), to: one('alex@example.org'), subject: 'Plans', text: 'Line one', dmarc: dmarcPass() };
+  const body = JSON.stringify(copy);
+  const signature = createHmac('sha256', 'test-signing-key').update(body).digest('hex');
+  const t = setup({ MAIL_HOOK_SIGNING_KEY: 'test-signing-key' }, () => Response.json({}, { status: 500 }));
+  await t.send({ subject: 'Plans', text: 'Line one', to: 'alex@example.org' });
+  assert.equal((await t.receive(copy)).status, 401, 'an unsigned copy is refused before it is read');
+  assert.equal((await t.call('/hook/test-hook-secret', { method: 'POST', body, headers: { 'X-Webhook-Signature': signature } })).status, 200);
+  let [entry] = (await t.sent()).items;
+  assert.deepEqual([entry.status, entry.deliveredMessageId, entry.auth], ['sent', '<ses-s@delivery.example.test>', { dmarc: 'pass', signed: true }]);
+  assert.equal((await t.inbox()).length, 0);
+
+  // The check itself, should an unsigned copy ever reach it while a key is set.
+  const request = (headers = {}) => new Request(SITE + '/mail/hook/x', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+  const unsigned = await readIncoming(request());
+  const signed = await readIncoming(request({ 'X-Webhook-Signature': signature }), 'test-signing-key');
+  const fresh = setup({ MAIL_HOOK_SIGNING_KEY: 'test-signing-key' }, () => Response.json({}, { status: 500 }));
+  await fresh.send({ subject: 'Plans', text: 'Line one', to: 'alex@example.org' });
+  const sender = createSender({ store: () => fresh.store, setting: (k) => fresh.settings[k] ?? '', now: () => Date.parse('2026-12-01T12:00:00Z'), fetch: null });
+  assert.equal(await sender.claimCopy(fresh.store, unsigned), false);
+  assert.equal(await sender.claimCopy(fresh.store, signed), true);
+
+  // Without a key nothing is signed. The copy still confirms the send, and the record keeps the unsigned results.
+  const keyless = setup({}, () => Response.json({}, { status: 500 }));
+  await keyless.send({ subject: 'Plans', text: 'Line one', to: 'alex@example.org' });
+  assert.equal((await keyless.receive(copy)).status, 200);
+  [entry] = (await keyless.sent()).items;
+  assert.deepEqual([entry.status, entry.deliveredMessageId, entry.auth], ['sent', '<ses-s@delivery.example.test>', { dmarc: 'pass' }]);
 });
 
 test('Reply goes to the parsed Reply-To or From address, never to an address-like display name', async () => {
