@@ -8,6 +8,8 @@ export interface Attachment { filename: string; contentType: string; size: numbe
 export interface Message {
   id: string; receivedAt: number; from: string; to: string; recipients: string[];
   subject: string; text: string; html: string; attachments: Attachment[]; auth: SenderChecks;
+  /** Addresses the provider parsed, never display names, and the domain the DMARC result applies to (docs/evolve-mail-1.md). */
+  addresses?: { from: string[]; to: string[]; cc: string[]; replyTo: string[] }; dmarcDomain?: string;
 }
 export interface InboxStatus {
   ready: boolean; storage: string; inboundConfigured: boolean; label: string;

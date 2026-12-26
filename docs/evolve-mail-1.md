@@ -78,6 +78,14 @@ Paths stay where they are, so existing inboxes need no migration.
   last page. A cursor names the last message of a page by time and ID, so mail deleted between pages skips nothing.
   Also `GET /mail/api/messages/<id>`, `DELETE /mail/api/messages/<id>`, `GET /mail/api/session` and
   `GET /mail/api/status`.
+- **Sender fields.** A message carries `auth: {spf, dkim, dmarc, signed?}`, the results the forwarding provider
+  reported. `signed` is `true` only when the inbox checked the delivery's webhook signature (`MAIL_HOOK_SIGNING_KEY`);
+  otherwise it is absent and anyone holding the hook URL could have written the results. A full message also carries
+  `addresses: {from, to, cc, replyTo}`, arrays of the addresses the provider parsed (never display names), and
+  `dmarcDomain`, the lowercased domain the DMARC result applies to (the organizational domain of the From header). The
+  reader says "Sender check passed" only when `signed` is `true`, `dmarc` is `pass`, `addresses.from` holds exactly one
+  address and its domain is `dmarcDomain` or ends with `.` plus `dmarcDomain`. A server that leaves these fields out
+  gets "Sender not confirmed".
 - **Sending** (feature `send`). `POST /mail/api/send` with JSON `{to, cc, subject, text, inReplyTo, key, review?,
   credentials: {resend: "re_..."}}`. `key` is the client's idempotency key, and `review: true` returns the normalized
   draft without sending. `GET /mail/api/sent` and `GET /mail/api/sent/<id>` read the records. Outcomes are `sent`,
