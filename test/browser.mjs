@@ -90,6 +90,7 @@ try {
   assert.deepEqual([await bare.evaluate(sink), await bare.evaluate(policy, 'other')], ['TypeError', 'TypeError'], 'the bare demo enforces Trusted Types');
   await bare.close();
   assert.ok(!(await page.locator('.list').innerText()).includes('[object Object]'));
+  assert.ok((await page.locator('.tools label').boundingBox()).height < 30, 'with a mouse, the attachment filter keeps its size');
   // Only DMARC ties a pass to the From domain; SPF and DKIM can pass for any domain the sender controls.
   assert.deepEqual(await page.locator('.reader .badge.good').allInnerTexts(), ['DMARC pass']);
   assert.equal(await page.locator('.reader').getByText('reported, unsigned').count(), 0, 'a signed delivery has no unsigned label');
@@ -176,6 +177,13 @@ try {
   await small.goto(url);
   await small.getByRole('heading', { name: 'Evolve Inbox · Demo (3)', exact: true }).waitFor();
   assert.deepEqual([await small.locator('.list').isVisible(), await small.locator('.reader').isVisible()], [true, false], 'a phone starts on the list');
+  // On a touch screen the attachment filter's whole row is a target at least 44 px high (a desktop keeps its size, above).
+  const filterRow = await small.locator('.tools label').boundingBox();
+  assert.ok(filterRow.height >= 44 && filterRow.width >= 44, `the filter row is ${filterRow.width} by ${filterRow.height}`);
+  await small.touchscreen.tap(filterRow.x + filterRow.width - 4, filterRow.y + filterRow.height - 2);
+  assert.equal(await small.getByRole('checkbox', { name: 'Has attachments' }).isChecked(), true);
+  await small.touchscreen.tap(filterRow.x + filterRow.width - 4, filterRow.y + 2);
+  assert.equal(await small.getByRole('checkbox', { name: 'Has attachments' }).isChecked(), false);
   await small.getByRole('button', { name: /Notes from our project review/ }).tap();
   await small.locator('.reader').getByRole('heading', { name: 'Notes from our project review', exact: true }).waitFor();
   assert.equal(await small.locator('.list').isVisible(), false);
