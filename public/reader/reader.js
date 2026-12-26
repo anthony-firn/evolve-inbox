@@ -251,8 +251,12 @@ async function open(id, moveFocus = true) {
         try {
           await api('messages/' + id, { method: 'DELETE' });
           if (version !== viewVersion) return;
+          const at = messages.findIndex((message) => message.id === id);
           messages = messages.filter((message) => message.id !== id);
           back();
+          // Focus goes on to the message that took its place in the list.
+          const next = messages[Math.min(at, messages.length - 1)];
+          if (next && focusFree(document.querySelector('.reader'))) rowFor(next.id)?.focus();
           announce('Message deleted.');
           await load();
         } catch (error) { report(error); }
@@ -295,7 +299,14 @@ function renderList(list = document.querySelector('.message-list')) {
   if (count) count.textContent = filtered.length + ' of ' + messages.length + ' messages';
 }
 
+// What a redraw puts focus back on: a message row by its message, any other control by its kind and words.
+const placeOf = (node) => node.key || [node.tagName, node.type, node.ariaLabel || node.textContent].join(' ');
 function render() {
+  // Every redraw (Refresh, the 30-second poll, opening a message) rebuilds the page, so it carries over the reader's
+  // place: the focused control, the caret in a text field and how far the list is scrolled.
+  const active = app.contains(document.activeElement) ? document.activeElement : null;
+  const caret = active && [active.selectionStart, active.selectionEnd];
+  const scrolled = document.querySelector('.list')?.scrollTop || 0;
   const search = el('input', { type: 'search', placeholder: 'Search mail', ariaLabel: 'Search mail', value: query, oninput: (event) => { query = event.target.value; renderList(); } });
   const filter = el('input', { type: 'checkbox', checked: attachmentsOnly, onchange: (event) => { attachmentsOnly = event.target.checked; renderList(); } });
   const list = el('div', { className: 'list' }, el('div', { className: 'tools' }, search,
@@ -306,7 +317,7 @@ function render() {
     el('div', { className: 'row' }, ...(who ? [el('span', { className: 'muted', textContent: (who.name || 'Signed in') + ' · ' + who.role })] : []),
       el('button', { textContent: 'Refresh', onclick: load }),
       ...(canSend() ? [el('button', { textContent: 'Compose', onclick: () => compose({}) })] : []),
-      ...(sending && (sending.enabled || sent.length) ? [el('button', { textContent: view === 'sent' ? 'Inbox' : 'Sent', onclick: switchView })] : []),
+      ...(sending && (sending.enabled || sent.length) ? [el('button', { textContent: view === 'sent' ? 'Inbox' : 'Sent', key: 'view', onclick: switchView })] : []),
       ...(!demoMessages && (!who || who.role === 'admin') ? [el('button', { textContent: 'Setup status', onclick: async () => {
         try { const status = await api('status'); announce(status.ready ? 'Storage is available and an independent webhook secret is configured. ' + status.messageCount + ' messages listed. Send a real message to confirm delivery.' : 'Set MAIL_HOOK_SECRET to a different secret from MAIL_PASSWORD in Netlify, then redeploy.'); }
         catch (error) { report(error); }
@@ -315,6 +326,11 @@ function render() {
         : el('button', { textContent: demoMessages ? 'Read-only demo' : 'Lock', disabled: !!demoMessages, onclick: () => { sessionStorage.removeItem('mail-password'); password = ''; login(); } })));
   app.replaceChildren(header, ...(demoMessages ? [el('p', { className: 'demo-notice', textContent: 'Fictional messages for this public demo. No connection to the EvolveTech mailbox.' })] : []), el('p', { id: 'mail-notice', className: 'notice muted', role: 'status', ariaLive: 'polite', textContent: notice }), el('div', { className: 'layout' }, list, reader));
   renderList();
+  list.scrollTop = scrolled;
+  if (!active || app.contains(document.activeElement)) return;
+  const again = active.isConnected ? active : [...app.querySelectorAll('a, button, input')].find((node) => placeOf(node) === placeOf(active));
+  again?.focus({ preventScroll: true });
+  if (again && typeof caret[0] === 'number') again.setSelectionRange(caret[0], caret[1]);
 }
 
 async function loadSent() {
@@ -523,9 +539,13 @@ async function loadOlder(button) {
     const next = await api('messages?limit=100&before=' + encodeURIComponent(older));
     if (version !== loadVersion) return;
     const known = new Set(messages.map((m) => m.id));
-    messages = messages.concat(next.messages.filter((m) => !known.has(m.id)));
+    const added = next.messages.filter((m) => !known.has(m.id));
+    messages = messages.concat(added);
     older = next.next || null;
+    const fromButton = [button, document.body].includes(document.activeElement);
     render();
+    // Keyboard users carry on at the first message that was added.
+    if (fromButton && added.length) rowFor(added[0].id)?.focus();
   } catch (error) { if (version === loadVersion) { button.disabled = false; report(error); } }
 }
 

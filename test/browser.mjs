@@ -162,7 +162,7 @@ try {
   // list returns focus to that message.
   const kb = await context.newPage();
   kb.on('pageerror', (e) => errors.push(e.message));
-  const focused = () => kb.evaluate(() => { const a = document.activeElement; return a === document.body ? 'nothing' : a.closest('.item') ? 'row ' + a.querySelector('strong').textContent : a.tagName + ' ' + a.textContent; });
+  const focused = (p = kb) => p.evaluate(() => { const a = document.activeElement; return a === document.body ? 'nothing' : a.closest('.item') ? 'row ' + a.querySelector('strong').textContent : a.tagName + ' ' + a.textContent; });
   const pressUntil = async (key, want) => { for (let i = 0; i < 20 && await focused() !== want; i++) await kb.keyboard.press(key); assert.equal(await focused(), want); };
   await kb.goto(url);
   await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
@@ -190,6 +190,27 @@ try {
       sides: [box.left - out >= left, box.top - out >= top, box.right + out <= right, box.bottom + out <= bottom] };
   });
   assert.deepEqual(ring, { shown: true, sides: [true, true, true, true] }, 'a focused row is outlined on all sides');
+  // Redraws keep the place. In a list too long for the window, opening a message and going back leave it scrolled where
+  // it was, and Refresh from the keyboard keeps both focus and scroll.
+  await kb.setViewportSize({ width: 1280, height: 420 });
+  const listScroll = () => kb.evaluate(() => document.querySelector('.list').scrollTop);
+  await pressUntil('Tab', 'row A message with a failed sender check');
+  const scrolled = await listScroll();
+  assert.ok(scrolled > 0);
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: 'A message with a failed sender check', exact: true }).waitFor();
+  assert.deepEqual([await focused(), await listScroll()], ['H2 A message with a failed sender check', scrolled], 'opening a message keeps the list scrolled');
+  await pressUntil('Shift+Tab', 'BUTTON ← Inbox');
+  await kb.keyboard.press('Enter');
+  assert.deepEqual([await focused(), await listScroll()], ['row A message with a failed sender check', scrolled], 'going back keeps the list scrolled');
+  await pressUntil('Shift+Tab', 'BUTTON Refresh');
+  await kb.locator('.list').hover();
+  await kb.mouse.wheel(0, 1000);
+  await kb.waitForFunction(() => { const list = document.querySelector('.list'); return list.scrollTop > 0 && list.scrollTop >= list.scrollHeight - list.clientHeight - 1; });
+  const bottom = await listScroll();
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
+  assert.deepEqual([await focused(), await listScroll()], ['BUTTON Refresh', bottom], 'Refresh keeps focus and the list scrolled');
   await kb.close();
 
   const live = await context.newPage();
@@ -204,6 +225,19 @@ try {
   await live.getByRole('button', { name: 'Setup status', exact: true }).click();
   await live.getByText('Storage is available and an independent webhook secret is configured.', { exact: false }).waitFor();
   await live.setViewportSize({ width: 1280, height: 800 });
+  // The 30-second poll redraws the list; the caret stays where it was in the search box, and focus stays on a message.
+  await live.getByRole('searchbox', { name: 'Search mail' }).focus();
+  await live.keyboard.type('inbox');
+  for (let i = 0; i < 3; i++) await live.keyboard.press('ArrowLeft');
+  await live.evaluate(() => load());
+  assert.deepEqual(await live.evaluate(() => [document.activeElement.ariaLabel, document.activeElement.value, document.activeElement.selectionStart]), ['Search mail', 'inbox', 2],
+    'a poll keeps the caret in the search box');
+  await live.keyboard.press('Control+A');
+  await live.keyboard.press('Backspace');
+  await live.keyboard.press('Tab');
+  await live.keyboard.press('Tab');
+  await live.evaluate(() => load());
+  assert.equal(await focused(live), 'row Your new inbox is ready', 'a poll keeps focus on the message');
 
   // An attachment opened from its blob: URL would render in the inbox origin with the sender's content type,
   // so HTML or SVG could run script there. Attachments are always octet-stream, which is downloaded, not rendered.
@@ -253,6 +287,7 @@ try {
   await live.getByText('Delete failed; please retry.', { exact: true }).waitFor();
   await live.getByRole('button', { name: 'Delete', exact: true }).click();
   await live.getByRole('heading', { name: 'Example Mail inbox (2)', exact: true }).waitFor();
+  assert.equal(await focused(live), 'row Notes from our project review', 'after Delete, focus moves to the message that took its place');
 
   // Reply with the sender's own Resend key: review first, then send. The key stays in page memory, never in browser storage.
   await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
@@ -490,6 +525,16 @@ try {
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
     assert.equal(await page.getByRole('heading', { name: 'second.example.test inbox (1)', exact: true }).count(), 1);
     assert.equal(await page.getByText('Older mail from the first inbox').count(), 0, 'the first inbox page is not added to the second');
+    // Loading older mail from the keyboard puts focus on the first message it added.
+    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Inbox address' }).fill('first.example.test');
+    await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await page.getByRole('heading', { name: 'first.example.test inbox (1)', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Load older messages', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading', { name: 'first.example.test inbox (2)', exact: true }).waitFor();
+    assert.equal(await focused(page), 'row Older mail from the first inbox', 'focus moves to the first older message');
     // No other site can frame the reader.
     const framer = await remote.newPage();
     await framer.goto(readerOrigin + '/framer/', { waitUntil: 'load' });
