@@ -19,3 +19,25 @@ test('compose.yml passes every setting the inbox reads', async () => {
   const compose = await readFile(new URL('../compose.yml', import.meta.url), 'utf8');
   assert.deepEqual([...names].filter((name) => !compose.includes(`${name}: \${${name}:`)), []);
 });
+
+// The inbox must not run as the superuser the official PostgreSQL image creates (docs/postgres.md).
+test('compose runs the inbox as inbox_app, limited to the tables and sequence the migration creates', async () => {
+  const read = (path) => readFile(new URL('../' + path, import.meta.url), 'utf8');
+  const [compose, role, schema] = await Promise.all([read('compose.yml'), read('db/compose-role.sql'), read('db/001-inbox.sql')]);
+  const service = (name) => compose.split(/\n(?=  [a-z-]+:\n)/).find((block) => block.startsWith(`  ${name}:\n`)) ?? '';
+  assert.match(compose, /\n {2}DATABASE_URL: postgres:\/\/inbox:\$\{POSTGRES_PASSWORD:\?[^}]+\}@db:5432\/inbox\n/);
+  assert.match(compose, /&app-database-url\n {2}DATABASE_URL: postgres:\/\/inbox_app:\$\{POSTGRES_APP_PASSWORD:\?[^}]+\}@db:5432\/inbox\n/);
+  assert.match(service('migrate'), /<<: \*owner-database-url\n/);
+  assert.match(service('inbox'), /<<: \*app-database-url\n/);
+  assert.doesNotMatch(service('inbox'), /owner-database-url|POSTGRES_PASSWORD/);
+  // Order: migrate creates the tables, db-role grants on them, then the inbox starts.
+  assert.match(service('db-role'), /depends_on:\n {6}migrate:\n {8}condition: service_completed_successfully\n/);
+  assert.match(service('inbox'), /depends_on:\n {6}db-role:\n {8}condition: service_completed_successfully\n/);
+  assert.match(service('db-role'), /- \.\/db\/compose-role\.sql:\/compose-role\.sql:ro\n/);
+
+  const created = (kind) => [...schema.matchAll(new RegExp(`CREATE ${kind} IF NOT EXISTS (\\w+)`, 'g'))].map((m) => m[1]).sort().join(', ');
+  const grants = [...role.matchAll(/^GRANT (.+) ON (.+) TO inbox_app;$/gm)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(grants, [['SELECT, INSERT, UPDATE, DELETE', created('TABLE')], ['USAGE', 'SEQUENCE ' + created('SEQUENCE')]]);
+  assert.match(role, /^ALTER ROLE inbox_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'app_password';$/m);
+  assert.equal([...role.matchAll(/\b(GRANT|ALTER|CREATE)\b/g)].length, 4, 'one CREATE ROLE, one ALTER ROLE and two grants, nothing else');
+});

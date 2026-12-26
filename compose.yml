@@ -3,14 +3,18 @@
 # The inbox listens on 127.0.0.1:4195 only. Put HTTPS in front of it before a forwarding provider uses it.
 name: evolve-inbox
 
-# POSTGRES_PASSWORD goes into this URL unencoded: use a URL-safe value such as `openssl rand -hex 24`.
-x-database-url: &database-url
+# Two database roles. migrate and db-role connect as POSTGRES_USER (inbox), which the official image makes a superuser.
+# The inbox connects as inbox_app, which db/compose-role.sql limits to reading and changing the inbox's own tables.
+# Both passwords go into URLs unencoded: use different URL-safe values such as `openssl rand -hex 24`.
+x-owner-database-url: &owner-database-url
   DATABASE_URL: postgres://inbox:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/inbox
+x-app-database-url: &app-database-url
+  DATABASE_URL: postgres://inbox_app:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env}@db:5432/inbox
 
 services:
   db:
-    # postgres:17.12-alpine, pinned by digest. POSTGRES_USER is a superuser; the inbox connects as it.
-    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    # postgres:17.12-alpine, pinned by digest. POSTGRES_USER is a superuser; only migrate and db-role connect as it.
+    image: &postgres-image postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:
       POSTGRES_USER: inbox
       POSTGRES_DB: inbox
@@ -34,10 +38,31 @@ services:
     image: evolve-inbox:local
     command: ["node", "tools/postgres.mjs", "migrate"]
     environment:
-      <<: *database-url
+      <<: *owner-database-url
     depends_on:
       db:
         condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  # Creates the inbox_app role once, then resets its password and grants after each migration (db/compose-role.sql).
+  db-role:
+    image: *postgres-image
+    command: ["psql", "--no-psqlrc", "--quiet", "--single-transaction", "--file=/compose-role.sql"]
+    environment:
+      PGHOST: db
+      PGUSER: inbox
+      PGDATABASE: inbox
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env}
+    volumes:
+      - ./db/compose-role.sql:/compose-role.sql:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    user: postgres
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -49,7 +74,7 @@ services:
     # Every setting the inbox reads (README, .env.example, docs/auth-oidc.md). Empty means unset, so the default applies.
     # test/compose-settings.test.mjs fails if a setting the code reads is missing here.
     environment:
-      <<: *database-url
+      <<: *app-database-url
       MAIL_PASSWORD: ${MAIL_PASSWORD:?set MAIL_PASSWORD in .env}
       MAIL_HOOK_SECRET: ${MAIL_HOOK_SECRET:?set MAIL_HOOK_SECRET in .env}
       MAIL_PASSWORD_PREVIOUS: ${MAIL_PASSWORD_PREVIOUS:-}
@@ -79,7 +104,7 @@ services:
     ports:
       - "127.0.0.1:4195:4195"
     depends_on:
-      migrate:
+      db-role:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4195/mail"]

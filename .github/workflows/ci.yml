@@ -61,7 +61,7 @@ jobs:
       - name: Throwaway secrets for this run only
         run: |
           umask 077
-          for name in MAIL_PASSWORD MAIL_HOOK_SECRET POSTGRES_PASSWORD; do
+          for name in MAIL_PASSWORD MAIL_HOOK_SECRET POSTGRES_PASSWORD POSTGRES_APP_PASSWORD; do
             value=$(openssl rand -hex 24)
             echo "::add-mask::$value"
             echo "$name=$value" >> .env
@@ -72,6 +72,15 @@ jobs:
           out=$(node --env-file=.env test/compose.smoke.mjs)
           echo "$out"
           grep -qF 'six copies stored once' <<<"$out"
+      - name: The inbox's database role can change mail but not the schema
+        run: |
+          app=$(sed -n 's/^POSTGRES_APP_PASSWORD=//p' .env)
+          q() { docker compose exec -T -e PGPASSWORD="$app" db psql -h db -U inbox_app -d inbox -v ON_ERROR_STOP=1 -tAc "$1"; }
+          test "$(q 'SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname = current_user')" = f
+          q 'SELECT count(*) FROM evolve_inbox_messages' > /dev/null
+          for denied in 'CREATE TABLE evolve_inbox_probe (id int)' 'ALTER TABLE evolve_inbox_messages ADD COLUMN probe int' "COPY (SELECT 1) TO PROGRAM 'true'"; do
+            if q "$denied" 2>/dev/null; then echo "inbox_app was allowed: $denied"; exit 1; fi
+          done
       - name: Staged rotation reaches the container (old hook secret works until its deadline)
         run: |
           umask 077
