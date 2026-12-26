@@ -245,10 +245,19 @@ function authBadges(m) {
 function authVerdict(m) {
   const failed = !!m.auth && m.auth.dmarc === 'fail';
   const domain = confirmedDomain(m);
-  return el('p', { className: 'verdict' + (failed ? ' bad' : ''), textContent: failed
-    ? 'Sender check failed: this message may not be from who it says. Do not open its links or attachments or reply until you have checked with the sender another way.'
-    : domain ? 'Sender check passed: this message came from ' + domain + '. That alone does not mean the sender can be trusted.'
-      : 'Sender not confirmed: the checks do not show that this message came from the domain in its From address. Be careful with its links and attachments.' });
+  const [kind, text, ...paths] = failed
+    ? ['bad', 'Sender check failed: this message may not be from who it says. Do not open its links or attachments or reply until you have checked with the sender another way.',
+      'M10 2.5 18.5 17.5H1.5Z', 'M10 8v4', 'M10 14.5v.5']
+    : domain ? ['good', 'Sender check passed: this message came from ' + domain + '. That alone does not mean the sender can be trusted.',
+      'M10 1.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17Z', 'M6 10.5l3 3l5-6']
+      : ['unknown', 'Sender not confirmed: the checks do not show that this message came from the domain in its From address. Be careful with its links and attachments.',
+        'M10 1.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17Z', 'M7.5 7.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.5v.5', 'M10 14.5v.5'];
+  // A check mark in a circle, a question mark in a circle or a warning triangle. The words say it all to a screen reader.
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 20 20');
+  icon.setAttribute('aria-hidden', 'true');
+  for (const d of paths) { const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', d); icon.append(path); }
+  return el('p', { className: 'verdict ' + kind }, icon, el('span', { textContent: text }));
 }
 
 async function open(id, moveFocus = true) {

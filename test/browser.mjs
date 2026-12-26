@@ -106,7 +106,17 @@ try {
     const text = await page.locator('.reader').innerText();
     return text.indexOf(verdict) < text.indexOf('SPF ') && (await page.locator('.reader .verdict').count()) === 1 && !/Sender check passed: this message came from the domain/.test(text);
   };
+  // Mail can put any text in a display name, subject or file name, and draw anything only inside its frame. The real line is
+  // boxed, with an icon that a screen reader skips; each outcome has its own icon and border, not only its own colour.
+  const looks = {};
+  const verdictLook = async (outcome) => { looks[outcome] = await page.locator('.reader .verdict').evaluate((line) => {
+    const style = getComputedStyle(line), icon = line.querySelector(':scope > svg');
+    return { boxed: parseFloat(style.borderTopWidth) >= 2 && style.borderTopStyle !== 'none' && parseFloat(style.paddingLeft) >= 6,
+      icon: !!icon && icon.getAttribute('aria-hidden') === 'true' && icon.getBoundingClientRect().width >= 16, outside: !line.closest('iframe'),
+      border: style.borderTopStyle + ' ' + style.borderTopWidth, shape: icon ? icon.innerHTML : '' };
+  }); return looks[outcome]; };
   assert.ok(await verdictShown(verdicts.passed('example.org')), 'a signed DMARC pass');
+  assert.deepEqual(await verdictLook('passed'), { ...looks.passed, boxed: true, icon: true, outside: true });
   assert.ok(!(await page.getByRole('button', { name: /Your new inbox is ready/ }).innerText()).includes('📎'));
   assert.ok((await page.getByRole('button', { name: /Notes from our project review/ }).innerText()).includes('📎1'));
   assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), true);
@@ -155,6 +165,7 @@ try {
   assert.ok(await page.locator('.reader .badge.bad').count() > 0);
   await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
   assert.ok(await verdictShown(verdicts.failed), 'a DMARC fail, even unsigned');
+  assert.deepEqual(await verdictLook('failed'), { ...looks.failed, boxed: true, icon: true, outside: true });
   // A signed DMARC pass counts only for exactly one parsed From address whose domain is the DMARC domain or under it. The
   // badge turns green on the same terms. Fields set to null are removed, as in mail stored before they were recorded.
   const notes = await page.evaluate(() => JSON.stringify(demoMessages[1]));
@@ -193,6 +204,8 @@ try {
   await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
   assert.equal(await page.locator('.reader .badge.good').count(), 0);
   assert.ok(await verdictShown(verdicts.unconfirmed), 'an unsigned DMARC pass');
+  assert.deepEqual(await verdictLook('unconfirmed'), { ...looks.unconfirmed, boxed: true, icon: true, outside: true });
+  for (const part of ['border', 'shape']) assert.equal(new Set(Object.values(looks).map((look) => look[part])).size, 3, 'each outcome has its own ' + part);
   await page.evaluate(() => { demoMessages[0].html += '<img src="https://example.org/tracker.gif"><script>parent.__mailExecuted = true;</script>'; });
   await page.getByRole('button', { name: /Your new inbox is ready/ }).click();
   await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
