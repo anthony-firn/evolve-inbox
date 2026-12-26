@@ -278,6 +278,7 @@ async function open(id, moveFocus = true) {
     atts, toggles, body);
   m.html ? showHtml() : showText();
   if (moveFocus && focusFree(reader, id)) heading.focus();
+  return true;
   } catch (error) {
     if (version !== viewVersion) return;
     reader.replaceChildren(el('button', { textContent: '← Inbox', onclick: back }), el('p', { textContent: 'Couldn’t open this message.' }), el('button', { textContent: 'Try again', onclick: () => open(id) }));
@@ -411,6 +412,7 @@ async function openSent(id) {
           title: unsignedCopy(m) ? 'From a Bcc copy without a webhook signature: anyone holding the hook URL could have posted it. Setting MAIL_HOOK_SIGNING_KEY makes copies signed.' : '' })),
       el('pre', { textContent: m.text || '' }));
     if (focusFree(reader, id)) heading.focus();
+    return true;
   } catch (error) {
     if (version !== viewVersion) return;
     reader.replaceChildren(toList(), el('p', { textContent: 'This sent message could not be opened.' }), el('button', { textContent: 'Try again', onclick: () => openSent(id) }));
@@ -419,18 +421,22 @@ async function openSent(id) {
 }
 
 // Cancel goes back to where the draft began: a reply to the message it answers, which the draft records with its list,
-// with focus on Reply (Follow up for sent mail); a new message to the list, with focus on Compose.
+// with focus on Reply (Follow up for sent mail); a new message, or a reply whose message is no longer listed or no longer
+// opens, to the list with focus on Compose.
 async function cancelDraft() {
   const origin = draft && draft.origin;
-  const opener = !origin ? 'Compose' : origin.list === 'sent' ? 'Follow up' : 'Reply';
-  if (origin) {
+  let opened = !!origin && (origin.list === 'sent' ? sent : messages).some((m) => m.id === origin.id);
+  if (opened) {
     draft = null;
     const opening = (origin.list === 'sent' ? openSent : open)(origin.id);
     const version = viewVersion;
-    await opening;
+    opened = await opening;
     // Something else was opened or shown while the message loaded: focus belongs to that now.
     if (version !== viewVersion) return;
-  } else back();
+  }
+  // The failed message's row may still be listed until the next refresh, so focus goes to Compose, not to that row.
+  if (!opened) { current = null; back(); }
+  const opener = !opened ? 'Compose' : origin.list === 'sent' ? 'Follow up' : 'Reply';
   if (focusFree(document.querySelector('.reader'))) [...app.querySelectorAll('button')].find((button) => button.textContent === opener)?.focus();
 }
 

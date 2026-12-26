@@ -352,6 +352,23 @@ try {
   await reopenRoute.fulfill({ json: messages[0] });
   await live.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
   assert.equal(await focused(live), 'H2 Notes from our project review', 'a late Cancel does not move focus');
+  // Cancel on a reply whose message was deleted elsewhere goes back to the list, with focus on Compose.
+  await live.getByRole('button', { name: 'Reply', exact: true }).click();
+  await live.route('**/mail/api/messages/demo-notes-0002', (route) => route.fulfill({ status: 404, json: { error: 'Message not found.' } }), { times: 1 });
+  await live.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await live.getByText('Message not found.', { exact: true }).waitFor();
+  assert.deepEqual([await live.getByText('Couldn’t open this message.').count(), await focused(live)], [0, 'BUTTON Compose'], 'a reply to a deleted message cancels to the list');
+  // So does Cancel when a refresh while writing no longer lists the message.
+  await live.getByRole('button', { name: /Notes from our project review/ }).click();
+  await live.getByRole('button', { name: 'Reply', exact: true }).click();
+  await live.route('**/mail/api/messages', (route) => route.fulfill({ json: mailData.get('index').filter((m) => m.id !== 'demo-notes-0002') }), { times: 1 });
+  await live.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await live.getByRole('heading', { name: 'Example Mail inbox (1)', exact: true }).waitFor();
+  await live.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await live.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.deepEqual([await live.locator('.reader h2').count(), await focused(live)], [0, 'BUTTON Compose'], 'a reply to an unlisted message cancels to the list');
+  await live.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await live.getByRole('heading', { name: 'Example Mail inbox (2)', exact: true }).waitFor();
 
   // Reply with the sender's own Resend key: review first, then send. The key stays in page memory, never in browser storage.
   await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
