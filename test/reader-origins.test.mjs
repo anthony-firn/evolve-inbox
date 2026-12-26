@@ -106,4 +106,10 @@ test('the static demo is published with its own headers, on its own paths only',
     assert.deepEqual([values['X-Frame-Options'], values['X-Content-Type-Options'], values['Referrer-Policy']], ['DENY', 'nosniff', 'no-referrer']);
   }
   assert.equal(rules[2][1]['X-Content-Type-Options'], 'nosniff');
+  // A host that sends no headers for the page, such as another site or a path these rules do not list, still applies the
+  // page's own policy: the header's, less frame-ancestors, which only a header can send. It comes before anything loads.
+  const page = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  const meta = /^<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="([^"]+)">\n<meta name="referrer" content="no-referrer">\n/.exec(page);
+  assert.ok(meta, 'the demo page starts with its policy');
+  assert.equal(meta[1], rules[0][1]['Content-Security-Policy'].replace(" frame-ancestors 'none';", ''));
 });

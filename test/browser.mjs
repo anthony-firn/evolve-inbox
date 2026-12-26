@@ -38,6 +38,8 @@ const inbox = createInbox({
 const publicRoot = new URL('../public/', import.meta.url);
 const files = new Map([
   ['/', ['index.html', 'text/html']],
+  // No rule in netlify.toml names /index, so it is served bare, as another host or an unlisted path would be.
+  ['/index', ['index.html', 'text/html']],
   ['/assets/inbox.css', ['assets/inbox.css', 'text/css']],
   ['/assets/inbox.js', ['assets/inbox.js', 'text/javascript']],
 ]);
@@ -79,6 +81,14 @@ try {
   await page.getByText('Fictional messages for this public demo.', { exact: false }).waitFor();
   await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
   assert.deepEqual([await page.evaluate(sink), await page.evaluate(policy, 'other')], ['TypeError', 'TypeError'], 'the demo enforces Trusted Types');
+  // Without the host's headers the page's own policy still applies.
+  const bare = await context.newPage();
+  bare.on('pageerror', (e) => errors.push(e.message));
+  await bare.goto(url + 'index');
+  await bare.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+  assert.equal(await bare.evaluate(() => fetch('/assets/inbox.css').then(() => 'loaded', (error) => error.name)), 'TypeError', 'the bare demo makes no connections');
+  assert.deepEqual([await bare.evaluate(sink), await bare.evaluate(policy, 'other')], ['TypeError', 'TypeError'], 'the bare demo enforces Trusted Types');
+  await bare.close();
   assert.ok(!(await page.locator('.list').innerText()).includes('[object Object]'));
   // Only DMARC ties a pass to the From domain; SPF and DKIM can pass for any domain the sender controls.
   assert.deepEqual(await page.locator('.reader .badge.good').allInnerTexts(), ['DMARC pass']);
