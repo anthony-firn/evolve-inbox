@@ -347,8 +347,8 @@ const when = (t) => new Date(t).toLocaleString();
 // The inbox stores "(no subject)" for mail without one; mail from elsewhere may arrive with an empty subject, or one of
 // only spaces.
 const subjectOf = (m) => String(m.subject ?? '').trim() || '(no subject)';
-// Text from mail shown in the page's own lines, such as a file name: control and format characters are dropped, since
-// they can hide or reorder what follows (U+202E shows "gpj.exe" as "exe.jpg"), and runs of space become one.
+// Text from mail shown in the page's own lines, such as a file or display name: control and format characters are
+// dropped, since they can hide or reorder what follows (U+202E shows "gpj.exe" as "exe.jpg"), and runs of space become one.
 const clean = (value) => String(value ?? '').replace(/\\p{Cf}+/gu, '').replace(/[\\s\\p{Cc}]+/gu, ' ').trim();
 // A cleaned name, at most about 80 characters.
 const shortName = (value, max = 80) => { const chars = [...(clean(value) || 'attachment')]; return chars.length > max ? chars.slice(0, max - 3).join('') + '...' : chars.join(''); };
@@ -512,6 +512,17 @@ function confirmedDomain(m) {
   const auth = m && m.auth;
   return auth && auth.signed === true && auth.dmarc === 'pass' ? asciiDomain(alignedDomain(m)) : '';
 }
+// A display name can itself look like an address. When the From text holds an address-like part (an at sign, also a
+// full-width one) that is none of the parsed From addresses, the parsed address comes first and the line says so. Mail
+// stored before addresses were parsed shows its From text as it is.
+function fromLine(m) {
+  const shown = clean(m.from);
+  const real = (m.addresses && Array.isArray(m.addresses.from) ? m.addresses.from : []).filter((a) => typeof a === 'string' && a);
+  const ascii = (value) => value.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+  const known = new Set(real.map(ascii));
+  const posing = (shown.match(/[^\\s<>"'(),;:]*[@\\uFE6B\\uFF20][^\\s<>"'(),;:]*/g) || []).some((part) => !known.has(ascii(part)));
+  return real.length && posing ? 'From: ' + real.map(clean).join(', ') + ', with a name that shows another address: ' + shown : 'From: ' + shown;
+}
 // Without a webhook signature, anyone holding the hook URL could have written these results: nothing is green then. A
 // DMARC pass is green only when it vouches for the From address's own domain.
 function authBadges(m) {
@@ -612,10 +623,10 @@ async function open(id, moveFocus = true) {
       } })),
     heading,
     el('div', { className: 'meta' },
-      el('span', { textContent: 'From: ' + m.from }),
-      el('span', { textContent: 'To: ' + ((m.recipients && m.recipients.join(', ')) || m.to) }),
-      m.cc ? el('span', { textContent: 'Cc: ' + m.cc }) : '',
-      m.replyTo ? el('span', { textContent: 'Reply to: ' + m.replyTo }) : '',
+      el('span', { textContent: fromLine(m) }),
+      el('span', { textContent: 'To: ' + clean((m.recipients && m.recipients.join(', ')) || m.to) }),
+      m.cc ? el('span', { textContent: 'Cc: ' + clean(m.cc) }) : '',
+      m.replyTo ? el('span', { textContent: 'Reply to: ' + clean(m.replyTo) }) : '',
       el('span', { className: 'muted', textContent: when(m.receivedAt) }),
       authVerdict(m),
       el('div', {}, ...authBadges(m))),
@@ -640,7 +651,7 @@ function renderList(list = document.querySelector('.message-list')) {
   for (const m of filtered) {
     list.append(el('button', { className: 'item', key: rowKey(m.id), onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
       el('strong', { textContent: subjectOf(m) }),
-      el('span', { className: 'muted', textContent: m.from + ' → ' + m.to }), el('br'),
+      el('span', { className: 'muted', textContent: clean(m.from) + ' → ' + clean(m.to) }), el('br'),
       el('span', { className: 'muted', textContent: when(m.receivedAt) + (m.attachments ? ' · 📎' + m.attachments : '') }), el('br'),
       el('span', { className: 'muted', textContent: m.preview })));
   }

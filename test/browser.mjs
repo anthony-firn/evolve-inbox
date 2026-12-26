@@ -198,6 +198,31 @@ try {
     assert.ok(await verdictShown(verdict), name);
     assert.deepEqual(await greenBadges(), verdict === verdicts.unconfirmed ? [] : ['DMARC pass'], name + ': the badge agrees');
   }
+  // Names lose control and format characters, as file names do. A name that shows an address other than the parsed From
+  // address does not stand in for it: the parsed address comes first, and the line says so.
+  const header = async (fields) => {
+    await reopenNotes(fields);
+    await page.locator('.reader .verdict').waitFor();
+    return page.locator('.reader .meta > span').evaluateAll((spans) => spans.slice(0, 2).map((span) => span.textContent));
+  };
+  const flagged = (address, shown) => 'From: ' + address + ', with a name that shows another address: ' + shown;
+  const names = [
+    ['a plain name', {}, 'From: Sam <sam@example.net>'],
+    ['a name that shows another address', { from: '"PayPal <service@paypal.com>" <attacker@evil.example>', addresses: { from: ['attacker@evil.example'] } },
+      flagged('attacker@evil.example', '"PayPal <service@paypal.com>" <attacker@evil.example>')],
+    ['a full-width at sign', { from: 'service\uFF20paypal.com <attacker@evil.example>', addresses: { from: ['attacker@evil.example'] } },
+      flagged('attacker@evil.example', 'service\uFF20paypal.com <attacker@evil.example>')],
+    ['a name that is the address itself', { from: '"Sam@Example.net" <sam@example.net>' }, 'From: "Sam@Example.net" <sam@example.net>'],
+    ['control and format characters', { from: 'Sam\u202E\u2066 <sam@example.net>\u0007', to: 'Projects\u202E <projects@example.com>', recipients: [] },
+      'From: Sam <sam@example.net>', 'To: Projects <projects@example.com>'],
+    ['mail stored without parsed addresses', { from: 'PayPal <service@paypal.com>', addresses: null }, 'From: PayPal <service@paypal.com>'],
+  ];
+  for (const [name, fields, from, to = 'To: projects@example.com'] of names) assert.deepEqual(await header(fields), [from, to], name);
+  // The list row shows the cleaned name too.
+  await page.evaluate(() => { demoMessages[1].from = 'Sam\u202E <sam@example.net>'; });
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: /Notes from our project review/ }).getByText('Sam <sam@example.net>', { exact: false }).waitFor();
+  assert.ok(!(await page.locator('.list').innerText()).includes('\u202E'));
   // A DMARC pass in an unsigned delivery could have been written by anyone holding the hook URL, so it is not green.
   await page.evaluate((original) => { demoMessages[1] = JSON.parse(original); delete demoMessages[1].auth.signed; }, notes);
   await page.getByRole('button', { name: /Notes from our project review/ }).click();
