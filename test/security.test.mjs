@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createInbox } from '../src/inbox.mjs';
-import { AUTH_SLOTS, AUTH_WINDOW_MS, clientAddress, credential, reserveAuthentication, trustedProxies } from '../src/security.mjs';
+import { BlockList } from 'node:net';
+import { AUTH_SLOTS, AUTH_WINDOW_MS, clientAddress, credential, rateLimitKey, reserveAuthentication, trustedProxies } from '../src/security.mjs';
 
 function memory() {
   const data = new Map(); let revision = 0;
@@ -62,6 +63,47 @@ test('behind a trusted reverse proxy each client has its own failed-attempt budg
   // Unset (the default), every client behind the proxy shares the proxy's budget, as before.
   for (let i = 0; i < AUTH_SLOTS; i++) await handle(request(), { ip: clientAddress('172.18.0.1', '203.0.113.9', null) });
   assert.equal((await handle(request(secrets.MAIL_PASSWORD), { ip: clientAddress('172.18.0.1', '198.51.100.7', null) })).status, 429);
+});
+
+test('an IPv6 client is budgeted by its /64; an IPv4-mapped address counts as IPv4; anything else is unknown', async () => {
+  for (const same of ['2001:db8:1:2:3:4:5:6', '2001:DB8:1:2::ffff', '2001:0db8:0001:0002:0000:0000:0000:0001', '2001:db8:1:2:3:4:192.0.2.1']) {
+    assert.equal(rateLimitKey(same), '2001:db8:1:2::/64', same);
+  }
+  assert.equal(rateLimitKey('2001:db8:1:3::1'), '2001:db8:1:3::/64');
+  assert.equal(rateLimitKey('2001:db8::'), '2001:db8:0:0::/64');
+  assert.equal(rateLimitKey('::1'), '0:0:0:0::/64');
+  assert.equal(rateLimitKey('fe80::1%eth0'), 'fe80:0:0:0::/64');
+  for (const mapped of ['::ffff:192.0.2.45', '::FFFF:192.0.2.45', '::ffff:c000:22d', '0:0:0:0:0:ffff:c000:022d', '192.0.2.45']) assert.equal(rateLimitKey(mapped), '192.0.2.45', mapped);
+  for (const bad of [undefined, null, 42, {}, '', 'unknown', 'localhost', '2001:db8::1::2', '[2001:db8::1]', '2001:db8:1:2:3:4:5:6:7',
+    '1.2.3.256', '01.2.3.4', ' 192.0.2.45', '192.0.2.45/24', 'fe80::1%', '::ffff:1.2.3.04', '2001:db8::g']) assert.equal(rateLimitKey(bad), 'unknown', String(bad));
+  // Any spelling of a random address lands in its own /64, and only there.
+  let seed = 7;
+  const word = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % 65536;
+  for (let i = 0; i < 200; i++) {
+    const words = Array.from({ length: 8 }, () => (i % 3 ? word() : word() % 3));
+    const full = words.map((w) => w.toString(16)).join(':');
+    const key = rateLimitKey(full);
+    const prefix = new BlockList();
+    prefix.addSubnet(key.slice(0, -'/64'.length), 64, 'ipv6');
+    assert.ok(prefix.check(full, 'ipv6'), full);
+    if (key.includes('::')) assert.equal(rateLimitKey(new URL(`http://[${full}]`).hostname.slice(1, -1).toUpperCase()), key, full);
+    assert.equal(rateLimitKey([...words.slice(0, 4), word(), word(), word(), word()].map((w) => w.toString(16)).join(':')), key);
+    assert.notEqual(rateLimitKey([...words.slice(0, 3), words[3] ^ 1, ...words.slice(4)].map((w) => w.toString(16)).join(':')), key);
+  }
+
+  const store = memory();
+  const handle = createInbox({ store: () => store, setting: (name) => secrets[name] || '', audit: () => {} });
+  // One host rotating through its /64 gets one budget, not one per address.
+  for (let i = 0; i < AUTH_SLOTS; i++) assert.equal((await handle(request(), { ip: `2001:db8:1:2:${(i * 3001).toString(16)}::${i + 1}` })).status, 401);
+  assert.equal((await handle(request(secrets.MAIL_PASSWORD), { ip: '2001:db8:1:2:ffff:ffff:ffff:ffff' })).status, 429);
+  assert.equal((await handle(request(secrets.MAIL_PASSWORD), { ip: '2001:db8:1:3::1' })).status, 200, 'the next /64 has its own budget');
+  // A dual-stack server sees IPv4 clients as ::ffff:a.b.c.d. They must not all fall into the ::/64 budget.
+  for (let i = 0; i < AUTH_SLOTS; i++) assert.equal((await handle(request(), { ip: '::ffff:198.51.100.7' })).status, 401);
+  assert.equal((await handle(request(secrets.MAIL_PASSWORD), { ip: '198.51.100.7' })).status, 429);
+  assert.equal((await handle(request(secrets.MAIL_PASSWORD), { ip: '::ffff:198.51.100.8' })).status, 200);
+  // Malformed or missing addresses share the fallback budget.
+  for (let i = 0; i < AUTH_SLOTS; i++) assert.equal((await handle(request(), { ip: 'not-an-address-' + i })).status, 401);
+  for (const context of [{ ip: '2001:db8::1::2' }, { ip: 42 }, {}]) assert.equal((await handle(request(secrets.MAIL_PASSWORD), context)).status, 429);
 });
 
 test('only a listed proxy can name the client address', () => {

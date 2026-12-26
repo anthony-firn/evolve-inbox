@@ -22,14 +22,32 @@ export function credential(value, name, setting, now = Date.now()) {
   return null;
 }
 
+/** Whose failed-attempt budget a client address uses: an IPv4 address itself, or the /64 prefix of an IPv6 address,
+ * because one host or home network usually holds a whole /64 and could rotate through it into every bucket. An
+ * IPv4-mapped IPv6 address counts as its IPv4 address. Anything that is not an IP address is 'unknown'.
+ */
+export function rateLimitKey(value) {
+  const family = typeof value === 'string' ? isIP(value) : 0;
+  if (family === 4) return value;
+  if (family !== 6) return 'unknown';
+  // isIP accepted it, so it has at most one '::', valid hex groups and at most a trailing dotted quad.
+  let address = value.split('%')[0].toLowerCase();
+  const quad = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(address);
+  if (quad) address = address.slice(0, quad.index) + (quad[1] * 256 + +quad[2]).toString(16) + ':' + (quad[3] * 256 + +quad[4]).toString(16);
+  const [head, tail] = address.split('::');
+  const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+  const words = (tail === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill('0'), ...right]).map((g) => parseInt(g, 16));
+  if (words.slice(0, 5).every((w) => w === 0) && words[5] === 0xffff) return [words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join('.');
+  return words.slice(0, 4).map((w) => w.toString(16)).join(':') + '::/64';
+}
+
 /** Reserve before checking credentials. No counters or read-modify-write increments.
- * Fixed buckets bound storage; collisions and clients behind NAT share a budget.
+ * Fixed buckets bound storage; collisions, clients behind NAT and clients in one IPv6 /64 share a budget.
  * Only context.ip is trusted: Netlify's, or the self-hosted server's socket peer (clientAddress). Headers never
  * select a bucket here.
  */
 export async function reserveAuthentication(store, context, secret, now = Date.now()) {
-  const ip = typeof context?.ip === 'string' && isIP(context.ip) ? context.ip : 'unknown';
-  const bucket = createHmac('sha256', secret || 'unconfigured').update(ip).digest().readUInt16BE(0) % AUTH_BUCKETS;
+  const bucket = createHmac('sha256', secret || 'unconfigured').update(rateLimitKey(context?.ip)).digest().readUInt16BE(0) % AUTH_BUCKETS;
   let retryAt = now + AUTH_WINDOW_MS;
   for (let slot = 0; slot < AUTH_SLOTS; slot++) {
     const key = `security/auth/${bucket}/${slot}`;
