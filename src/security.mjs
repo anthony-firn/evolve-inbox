@@ -22,9 +22,10 @@ export function credential(value, name, setting, now = Date.now()) {
   return null;
 }
 
-/** Whose failed-attempt budget a client address uses: an IPv4 address itself, or the /64 prefix of an IPv6 address,
- * because one host or home network usually holds a whole /64 and could rotate through it into every bucket. An
- * IPv4-mapped IPv6 address counts as its IPv4 address. Anything that is not an IP address is 'unknown'.
+/** Whose failed-attempt budget a client address uses: an IPv4 address itself, or the /48 prefix of an IPv6 address.
+ * Home connections usually get a /56 or /60 and many customers get a whole /48, which holds 65,536 /64s: keyed by
+ * anything longer, one customer could rotate through enough keys to fill every bucket. An IPv4-mapped IPv6 address
+ * counts as its IPv4 address. Anything that is not an IP address is 'unknown'.
  */
 export function rateLimitKey(value) {
   const family = typeof value === 'string' ? isIP(value) : 0;
@@ -38,11 +39,11 @@ export function rateLimitKey(value) {
   const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
   const words = (tail === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill('0'), ...right]).map((g) => parseInt(g, 16));
   if (words.slice(0, 5).every((w) => w === 0) && words[5] === 0xffff) return [words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join('.');
-  return words.slice(0, 4).map((w) => w.toString(16)).join(':') + '::/64';
+  return words.slice(0, 3).map((w) => w.toString(16)).join(':') + '::/48';
 }
 
 /** Reserve before checking credentials. No counters or read-modify-write increments.
- * Fixed buckets bound storage; collisions, clients behind NAT and clients in one IPv6 /64 share a budget.
+ * Fixed buckets bound storage; collisions, clients behind NAT and clients in one IPv6 /48 share a budget.
  * Only context.ip is trusted: Netlify's, or the self-hosted server's socket peer (clientAddress). Headers never
  * select a bucket here.
  */
