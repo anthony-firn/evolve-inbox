@@ -146,6 +146,18 @@ try {
   assert.deepEqual(errors, [], 'the demo has no browser errors');
   await page.close();
 
+  // A phone starts on the message list, and a message opens only when it is tapped.
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'light', timezoneId: 'America/Tijuana' });
+  const small = await phone.newPage();
+  small.on('pageerror', (e) => errors.push(e.message));
+  await small.goto(url);
+  await small.getByRole('heading', { name: 'Evolve Inbox · Demo (3)', exact: true }).waitFor();
+  assert.deepEqual([await small.locator('.list').isVisible(), await small.locator('.reader').isVisible()], [true, false], 'a phone starts on the list');
+  await small.getByRole('button', { name: /Notes from our project review/ }).tap();
+  await small.locator('.reader').getByRole('heading', { name: 'Notes from our project review', exact: true }).waitFor();
+  assert.equal(await small.locator('.list').isVisible(), false);
+  await phone.close();
+
   const live = await context.newPage();
   live.on('pageerror', (error) => errors.push(error.message));
   await live.goto(url + 'mail');

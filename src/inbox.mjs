@@ -776,7 +776,8 @@ async function load() {
     if (version !== loadVersion) return;
     if (current && current !== 'compose' && !(view === 'sent' ? sent : messages).some((m) => m.id === current)) back();
     render();
-    if (demoMessages && !current && messages.length) await open(messages[0].id);
+    // The demo shows its first message beside the list. A narrow screen, which shows one or the other, starts on the list.
+    if (demoMessages && !current && messages.length && matchMedia('(min-width: 900px)').matches) await open(messages[0].id);
   } catch (error) { if (version === loadVersion) report(error); }
 }
 
