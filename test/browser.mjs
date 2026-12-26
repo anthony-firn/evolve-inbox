@@ -158,6 +158,30 @@ try {
   assert.equal(await small.locator('.list').isVisible(), false);
   await phone.close();
 
+  // Keyboard only: opening a message moves focus to its heading, its attachment is the next Tab, and going back to the
+  // list returns focus to that message.
+  const kb = await context.newPage();
+  kb.on('pageerror', (e) => errors.push(e.message));
+  const focused = () => kb.evaluate(() => { const a = document.activeElement; return a === document.body ? 'nothing' : a.closest('.item') ? 'row ' + a.querySelector('strong').textContent : a.tagName + ' ' + a.textContent; });
+  const pressUntil = async (key, want) => { for (let i = 0; i < 20 && await focused() !== want; i++) await kb.keyboard.press(key); assert.equal(await focused(), want); };
+  await kb.goto(url);
+  await kb.locator('.reader').getByRole('heading', { name: 'Your new inbox is ready', exact: true }).waitFor();
+  assert.equal(await focused(), 'nothing', 'the demo shows its first message without taking focus');
+  await pressUntil('Tab', 'row Notes from our project review');
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: 'Notes from our project review', exact: true }).waitFor();
+  assert.equal(await focused(), 'H2 Notes from our project review', 'opening a message moves focus to its heading');
+  assert.ok(await kb.evaluate(() => document.activeElement.matches(':focus-visible')), 'the heading shows the focus ring');
+  await kb.keyboard.press('Tab');
+  assert.equal(await focused(), 'A 📎 project-notes.txt (1 KB)', 'the attachment comes right after the message header');
+  const saved = kb.waitForEvent('download');
+  await kb.keyboard.press('Enter');
+  assert.equal((await saved).suggestedFilename(), 'project-notes.txt');
+  await pressUntil('Shift+Tab', 'BUTTON ← Inbox');
+  await kb.keyboard.press('Enter');
+  assert.equal(await focused(), 'row Notes from our project review', 'going back returns focus to the message that was open');
+  await kb.close();
+
   const live = await context.newPage();
   live.on('pageerror', (error) => errors.push(error.message));
   await live.goto(url + 'mail');
@@ -239,6 +263,7 @@ try {
   await live.getByRole('button', { name: 'Send', exact: true }).click();
   await live.getByText('Sent.', { exact: true }).waitFor();
   await live.locator('.reader').getByRole('heading', { name: 'Re: Your new inbox is ready', exact: true }).waitFor();
+  assert.equal(await live.evaluate(() => document.activeElement.textContent), 'Re: Your new inbox is ready', 'after Send, focus is on the sent message');
   assert.equal(sends.length, 1);
   assert.deepEqual([sends[0].url, sends[0].key, sends[0].to, sends[0].subject, sends[0].text, sends[0].bcc],
     ['https://api.resend.com/emails', 'Bearer re_fictional_browser_key_0123', ['alex@example.org'], 'Re: Your new inbox is ready', 'Thanks, Alex.', ['hello@example.com']]);

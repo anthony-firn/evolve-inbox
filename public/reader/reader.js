@@ -70,13 +70,24 @@ function announce(message) {
 function report(error) {
   if (!['unauthorized', 'superseded'].includes(error.message)) announce(error.message || 'The request failed. Please retry.');
 }
+// Opening and closing a message move focus only if the user has not moved it meanwhile: it is on nothing, in the
+// reader, or on that message's row.
+function focusFree(reader, id) {
+  const active = document.activeElement;
+  return !active || active === document.body || !!reader && reader.contains(active) || (id !== undefined && active.key === 'message ' + id);
+}
+const rowFor = (id) => [...document.querySelectorAll('.message-list .item')].find((row) => row.key === 'message ' + id);
 function back() {
+  const reader = document.querySelector('.reader');
+  const was = reader && focusFree(reader) ? current : null;
   viewVersion++;
   current = null;
   draft = null;
   releaseAttachments();
   document.body.classList.remove('reading');
   render();
+  // Back on the list, keyboard users carry on from the message they had open.
+  if (was !== null) rowFor(was)?.focus();
 }
 
 async function api(path, init = {}) {
@@ -196,7 +207,7 @@ function authBadges(auth) {
   return badges;
 }
 
-async function open(id) {
+async function open(id, moveFocus = true) {
   const version = ++viewVersion;
   announce('');
   releaseAttachments();
@@ -218,6 +229,8 @@ async function open(id) {
   };
   const toggles = el('div', { className: 'row' });
   if (m.html) toggles.append(el('button', { textContent: 'Formatted', onclick: showHtml }), el('button', { textContent: 'Plain text', onclick: showText }));
+  // Focus can move to the heading; from there Tab reaches the attachments first, then the view buttons and the message.
+  const heading = el('h2', { textContent: m.subject, tabIndex: -1 });
   const atts = el('div', { className: 'row' });
   for (const a of m.attachments || []) {
     const bytes = Uint8Array.from(atob(a.data || ''), (c) => c.charCodeAt(0));
@@ -245,7 +258,7 @@ async function open(id) {
         } catch (error) { report(error); }
         finally { button.disabled = false; }
       } })),
-    el('h2', { textContent: m.subject }),
+    heading,
     el('div', { className: 'meta' },
       el('span', { textContent: 'From: ' + m.from }),
       el('span', { textContent: 'To: ' + ((m.recipients && m.recipients.join(', ')) || m.to) }),
@@ -255,6 +268,7 @@ async function open(id) {
       el('div', {}, ...authBadges(m.auth))),
     atts, toggles, body);
   m.html ? showHtml() : showText();
+  if (moveFocus && focusFree(reader, id)) heading.focus();
   } catch (error) {
     if (version !== viewVersion) return;
     reader.replaceChildren(el('button', { textContent: '← Inbox', onclick: back }), el('p', { textContent: 'Couldn’t open this message.' }), el('button', { textContent: 'Try again', onclick: () => open(id) }));
@@ -270,7 +284,7 @@ function renderList(list = document.querySelector('.message-list')) {
   list.replaceChildren();
   if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: messages.length ? 'No messages match your search.' : 'No mail yet. ' + (mailDomain ? 'Configure forwarding for ' + mailDomain + ', then send a message from another account.' : 'Configure your domain’s forwarding, then send a message from another account.') }));
   for (const m of filtered) {
-    list.append(el('button', { className: 'item', onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
+    list.append(el('button', { className: 'item', key: 'message ' + m.id, onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
       el('strong', { textContent: m.subject }),
       el('span', { className: 'muted', textContent: m.from + ' → ' + m.to }), el('br'),
       el('span', { className: 'muted', textContent: when(m.receivedAt) + (m.attachments ? ' · 📎' + m.attachments : '') }), el('br'),
@@ -334,7 +348,7 @@ function renderSent(list, terms) {
   list.replaceChildren();
   if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: sent.length ? 'No sent mail matches your search.' : 'Nothing sent yet.' }));
   for (const m of filtered) {
-    list.append(el('button', { className: 'item', onclick: () => leaveDraft() && openSent(m.id), ariaCurrent: String(m.id === current) },
+    list.append(el('button', { className: 'item', key: 'message ' + m.id, onclick: () => leaveDraft() && openSent(m.id), ariaCurrent: String(m.id === current) },
       el('strong', { textContent: m.subject }),
       el('span', { className: 'muted', textContent: 'To: ' + m.to.concat(m.cc || []).join(', ') }), el('br'),
       el('span', { className: 'muted', textContent: when(m.createdAt) + ' ' }), statusBadge(m)));
@@ -357,10 +371,11 @@ async function openSent(id) {
     const m = await api('sent/' + id);
     if (version !== viewVersion) return;
     const names = (list) => (list || []).join(', ');
+    const heading = el('h2', { textContent: m.subject, tabIndex: -1 });
     reader.replaceChildren(
       el('div', { className: 'row' }, toList(), canSend() ? el('button', { textContent: 'Follow up', onclick: () => compose({ to: names(m.to), cc: names(m.cc),
         subject: reSubject(m.subject), inReplyTo: m.id, replyingTo: m.subject }) }) : ''),
-      el('h2', { textContent: m.subject }),
+      heading,
       el('div', { className: 'meta' },
         el('span', { textContent: 'From: ' + m.from }),
         el('span', { textContent: 'To: ' + names(m.to) }),
@@ -373,6 +388,7 @@ async function openSent(id) {
         el('span', { className: 'muted', textContent: 'Delivered Message-ID: ' + (m.deliveredMessageId || 'not known yet') + (unsignedCopy(m) ? ' (unsigned)' : ''),
           title: unsignedCopy(m) ? 'From a Bcc copy without a webhook signature: anyone holding the hook URL could have posted it. Setting MAIL_HOOK_SIGNING_KEY makes copies signed.' : '' })),
       el('pre', { textContent: m.text || '' }));
+    if (focusFree(reader, id)) heading.focus();
   } catch (error) {
     if (version !== viewVersion) return;
     reader.replaceChildren(toList(), el('p', { textContent: 'This sent message could not be opened.' }), el('button', { textContent: 'Try again', onclick: () => openSent(id) }));
@@ -495,7 +511,7 @@ async function load() {
     if (current && current !== 'compose' && !(view === 'sent' ? sent : messages).some((m) => m.id === current)) back();
     render();
     // The demo shows its first message beside the list. A narrow screen, which shows one or the other, starts on the list.
-    if (demoMessages && !current && messages.length && matchMedia('(min-width: 900px)').matches) await open(messages[0].id);
+    if (demoMessages && !current && messages.length && matchMedia('(min-width: 900px)').matches) await open(messages[0].id, false);
   } catch (error) { if (version === loadVersion) report(error); }
 }
 
