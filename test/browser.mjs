@@ -462,7 +462,8 @@ try {
       },
       'https://second.example.test': {
         '/mail/api/info': () => fakeInfo(['cursor', 'sent', 'password']),
-        '/mail/api/sent': () => ({ enabled: false, items: [] }),
+        // A sent record with the same id as a message in the inbox.
+        '/mail/api/sent': () => ({ enabled: false, items: [{ id: 'second-0001', subject: 'Sent from the second inbox', to: ['riley@example.net'], cc: [], createdAt: Date.parse('2026-11-30T13:00:00Z'), status: 'sent' }] }),
         '/mail/api/messages': () => ({ messages: [fakeMessage('second-0001', 'Mail in the second inbox')], next: null }),
       },
     };
@@ -537,6 +538,12 @@ try {
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
     assert.equal(await page.getByRole('heading', { name: 'second.example.test inbox (1)', exact: true }).count(), 1);
     assert.equal(await page.getByText('Older mail from the first inbox').count(), 0, 'the first inbox page is not added to the second');
+    // Inbox and Sent rows with the same id are different rows: when the list switches under focus, as it does after Send,
+    // focus does not land on the other list's row.
+    await page.getByRole('button', { name: /Mail in the second inbox/ }).focus();
+    await page.evaluate(() => switchView());
+    await page.getByText('Sent mail', { exact: true }).waitFor();
+    assert.notEqual(await focused(page), 'row Sent from the second inbox', 'focus stays off a Sent row with the same id');
     // Loading older mail from the keyboard puts focus on the first message it added.
     await page.getByRole('button', { name: 'Lock', exact: true }).click();
     await page.getByRole('textbox', { name: 'Inbox address' }).fill('first.example.test');

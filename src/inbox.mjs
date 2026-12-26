@@ -357,9 +357,11 @@ function report(error) {
 // reader, or on that message's row.
 function focusFree(reader, id) {
   const active = document.activeElement;
-  return !active || active === document.body || !!reader && reader.contains(active) || (id !== undefined && active.key === 'message ' + id);
+  return !active || active === document.body || !!reader && reader.contains(active) || (id !== undefined && active.key === rowKey(id));
 }
-const rowFor = (id) => [...document.querySelectorAll('.message-list .item')].find((row) => row.key === 'message ' + id);
+// Rows are keyed by their list and message, so an Inbox row and a Sent row with the same id are told apart.
+const rowKey = (id) => view + ' ' + id;
+const rowFor = (key) => [...document.querySelectorAll('.message-list .item')].find((row) => row.key === key);
 function back() {
   const reader = document.querySelector('.reader');
   const was = reader && focusFree(reader) ? current : null;
@@ -370,7 +372,7 @@ function back() {
   document.body.classList.remove('reading');
   render();
   // Back on the list, keyboard users carry on from the message they had open.
-  if (was !== null) rowFor(was)?.focus();
+  if (was !== null) rowFor(rowKey(was))?.focus();
 }
 
 async function api(path, init = {}) {
@@ -539,7 +541,7 @@ async function open(id, moveFocus = true) {
           back();
           // Focus goes on to the message that took its place in the list.
           const next = messages[Math.min(at, messages.length - 1)];
-          if (next && focusFree(document.querySelector('.reader'))) rowFor(next.id)?.focus();
+          if (next && focusFree(document.querySelector('.reader'))) rowFor(rowKey(next.id))?.focus();
           announce('Message deleted.');
           await load();
         } catch (error) { report(error); }
@@ -571,7 +573,7 @@ function renderList(list = document.querySelector('.message-list')) {
   list.replaceChildren();
   if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: messages.length ? 'No messages match your search.' : 'No mail yet. ' + (mailDomain ? 'Configure forwarding for ' + mailDomain + ', then send a message from another account.' : 'Configure your domain’s forwarding, then send a message from another account.') }));
   for (const m of filtered) {
-    list.append(el('button', { className: 'item', key: 'message ' + m.id, onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
+    list.append(el('button', { className: 'item', key: rowKey(m.id), onclick: () => leaveDraft() && open(m.id), ariaCurrent: String(m.id === current) },
       el('strong', { textContent: m.subject }),
       el('span', { className: 'muted', textContent: m.from + ' → ' + m.to }), el('br'),
       el('span', { className: 'muted', textContent: when(m.receivedAt) + (m.attachments ? ' · 📎' + m.attachments : '') }), el('br'),
@@ -648,7 +650,7 @@ function renderSent(list, terms) {
   list.replaceChildren();
   if (!filtered.length) list.append(el('p', { className: 'muted', style: 'padding:16px', textContent: sent.length ? 'No sent mail matches your search.' : 'Nothing sent yet.' }));
   for (const m of filtered) {
-    list.append(el('button', { className: 'item', key: 'message ' + m.id, onclick: () => leaveDraft() && openSent(m.id), ariaCurrent: String(m.id === current) },
+    list.append(el('button', { className: 'item', key: rowKey(m.id), onclick: () => leaveDraft() && openSent(m.id), ariaCurrent: String(m.id === current) },
       el('strong', { textContent: m.subject }),
       el('span', { className: 'muted', textContent: 'To: ' + m.to.concat(m.cc || []).join(', ') }), el('br'),
       el('span', { className: 'muted', textContent: when(m.createdAt) + ' ' }), statusBadge(m)));
@@ -829,7 +831,7 @@ async function loadOlder(button) {
     const fromButton = [button, document.body].includes(document.activeElement);
     render();
     // Keyboard users carry on at the first message that was added.
-    if (fromButton && added.length) rowFor(added[0].id)?.focus();
+    if (fromButton && added.length) rowFor(rowKey(added[0].id))?.focus();
   } catch (error) { if (version === loadVersion) { button.disabled = false; report(error); } }
 }
 
