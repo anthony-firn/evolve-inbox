@@ -282,6 +282,11 @@ test('replies and follow-ups thread on the IDs recipients saw', async () => {
   const [original] = await t.inbox();
   const reply = (await t.send({ review: true, inReplyTo: original.id })).data.message;
   assert.equal(reply.replyingTo, 'Plans');
+  // Mail stored without a subject, as older versions or other stores may hold it, is named as the reader names it.
+  await t.receive({ messageId: '<blank@example.org>', subject: 'Blank', text: 'x' });
+  const blank = (await t.inbox()).find((m) => m.subject === 'Blank');
+  t.store.data.set('msg/' + blank.id, { ...t.store.data.get('msg/' + blank.id), subject: '' });
+  assert.equal((await t.send({ review: true, inReplyTo: blank.id })).data.message.replyingTo, '(no subject)');
   assert.deepEqual(reply.headers, { 'In-Reply-To': '<orig@example.org>', References: '<root@example.org> <mid@example.org> <orig@example.org>' });
   const { record } = (await t.send({ inReplyTo: original.id, subject: 'Re: Plans', text: 'Sounds good.' })).data;
   assert.deepEqual(t.calls[0].body.headers, { 'Message-ID': record.messageId, 'In-Reply-To': '<orig@example.org>', References: '<root@example.org> <mid@example.org> <orig@example.org>' });

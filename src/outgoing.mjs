@@ -250,7 +250,7 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
     const parent = await parentOf(s, body.inReplyTo);
     // A copy to our own address comes back through the webhook with the Message-ID recipients see (claimCopy).
     const bcc = config.copySelf && !seen.has(lower(config.address)) ? [config.address] : [];
-    return { from: config.from, to, cc, bcc, subject, text, inReplyTo: parent?.id ?? null, replyingTo: parent?.subject ?? '', headers: parent?.headers ?? {} };
+    return { from: config.from, to, cc, bcc, subject, text, inReplyTo: parent?.id ?? null, replyingTo: parent ? parent.subject || '(no subject)' : '', headers: parent?.headers ?? {} };
   }
 
   async function finish(s, id, change, ifPending = false) {

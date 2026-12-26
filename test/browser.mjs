@@ -238,6 +238,12 @@ try {
   await kb.keyboard.press('Enter');
   await kb.getByText('Replying to: (no subject)', { exact: true }).waitFor();
   assert.equal(await kb.getByRole('textbox', { name: 'Subject' }).inputValue(), 'Re: (no subject)');
+  // So does the review before sending.
+  await kb.getByRole('button', { name: 'Review', exact: true }).focus();
+  await kb.keyboard.press('Enter');
+  await kb.getByText('In reply to: (no subject)', { exact: true }).waitFor();
+  await kb.getByRole('button', { name: 'Edit', exact: true }).focus();
+  await kb.keyboard.press('Enter');
   await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
   await kb.keyboard.press('Enter');
   await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();

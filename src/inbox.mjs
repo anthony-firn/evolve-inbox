@@ -409,7 +409,7 @@ function demoSend(body) {
   const to = list(body.to);
   if (!to.length) throw new Error('Add at least one To address.');
   const parent = demoMessages.find((m) => m.id === body.inReplyTo);
-  return { message: { from: 'Morgan <hello@example.com>', to, cc: list(body.cc), bcc: [], subject: body.subject, text: body.text, inReplyTo: body.inReplyTo || null, replyingTo: parent ? parent.subject : '' } };
+  return { message: { from: 'Morgan <hello@example.com>', to, cc: list(body.cc), bcc: [], subject: body.subject, text: body.text, inReplyTo: body.inReplyTo || null, replyingTo: parent ? subjectOf(parent) : '' } };
 }
 
 function login(problem) {
