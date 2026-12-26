@@ -180,6 +180,16 @@ try {
   await pressUntil('Shift+Tab', 'BUTTON ← Inbox');
   await kb.keyboard.press('Enter');
   assert.equal(await focused(), 'row Notes from our project review', 'going back returns focus to the message that was open');
+  // The row's focus ring shows on all four sides: no part of it falls outside what the list and the window show.
+  const ring = await kb.evaluate(() => {
+    const row = document.activeElement, style = getComputedStyle(row), box = row.getBoundingClientRect();
+    const list = row.closest('.list'), frame = list.getBoundingClientRect(), out = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+    const left = Math.max(0, frame.left + list.clientLeft), top = Math.max(0, frame.top + list.clientTop);
+    const right = Math.min(innerWidth, left + list.clientWidth), bottom = Math.min(innerHeight, top + list.clientHeight);
+    return { shown: row.matches(':focus-visible') && style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) >= 2,
+      sides: [box.left - out >= left, box.top - out >= top, box.right + out <= right, box.bottom + out <= bottom] };
+  });
+  assert.deepEqual(ring, { shown: true, sides: [true, true, true, true] }, 'a focused row is outlined on all sides');
   await kb.close();
 
   const live = await context.newPage();
