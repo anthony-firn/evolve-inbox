@@ -41,6 +41,9 @@ const files = new Map([
   ['/assets/inbox.css', ['assets/inbox.css', 'text/css']],
   ['/assets/inbox.js', ['assets/inbox.js', 'text/javascript']],
 ]);
+// The demo is served with the headers netlify.toml gives it, as Netlify would.
+const demoHeaders = Object.fromEntries((await readFile(new URL('../netlify.toml', import.meta.url), 'utf8')).split('[[headers]]').slice(1)
+  .map((block) => [/for = "([^"]+)"/.exec(block)[1], Object.fromEntries([...block.matchAll(/^ +([A-Za-z-]+) = "([^"]*)"$/gm)].map((m) => m.slice(1)))]));
 const server = createServer(async (req, res) => {
   if (req.url.startsWith('/mail')) {
     const chunks = [];
@@ -53,7 +56,7 @@ const server = createServer(async (req, res) => {
   }
   const file = files.get(req.url);
   if (!file) { res.writeHead(404).end(); return; }
-  res.writeHead(200, { 'Content-Type': file[1], 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'none'" });
+  res.writeHead(200, { 'Content-Type': file[1], ...demoHeaders[req.url.startsWith('/assets/') ? '/assets/*' : req.url] });
   res.end(await readFile(new URL(file[0], publicRoot)));
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -69,9 +72,13 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Trusted Types: no HTML sink takes a string, and no second policy can be made.
+  const sink = () => { try { document.createElement('div').innerHTML = '<b>x</b>'; return 'assigned'; } catch (error) { return error.name; } };
+  const policy = (name) => { try { trustedTypes.createPolicy(name, { createHTML: (s) => s }); return 'created'; } catch (error) { return error.name; } };
   await page.goto(url);
   await page.getByText('Fictional messages for this public demo.', { exact: false }).waitFor();
   await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();
+  assert.deepEqual([await page.evaluate(sink), await page.evaluate(policy, 'other')], ['TypeError', 'TypeError'], 'the demo enforces Trusted Types');
   assert.ok(!(await page.locator('.list').innerText()).includes('[object Object]'));
   // Only DMARC ties a pass to the From domain; SPF and DKIM can pass for any domain the sender controls.
   assert.deepEqual(await page.locator('.reader .badge.good').allInnerTexts(), ['DMARC pass']);
@@ -156,9 +163,7 @@ try {
   // The reader's policy allows only its own script, so injected inline scripts do not run. Trusted Types already refuse
   // script text as a string, so the text goes in as a node.
   assert.equal(await live.evaluate(() => { const s = document.createElement('script'); s.append('window.injected = true'); document.body.append(s); return window.injected; }), undefined);
-  // Trusted Types: no HTML sink takes a string, and no second policy can be made. Mail still renders in its frame.
-  const sink = () => { try { document.createElement('div').innerHTML = '<b>x</b>'; return 'assigned'; } catch (error) { return error.name; } };
-  const policy = (name) => { try { trustedTypes.createPolicy(name, { createHTML: (s) => s }); return 'created'; } catch (error) { return error.name; } };
+  // Trusted Types on /mail as well, and mail still renders in its frame.
   assert.deepEqual([await live.evaluate(sink), await live.evaluate(policy, 'other'), await live.evaluate(policy, 'mail-frame')], ['TypeError', 'TypeError', 'TypeError']);
   await live.getByRole('button', { name: /Your new inbox is ready/ }).click();
   await live.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();

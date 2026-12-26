@@ -92,3 +92,18 @@ test('the reader is published with headers that stop other sites framing it', as
   assert.match(meta, /connect-src https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*;/);
   assert.match(meta, /; require-trusted-types-for 'script'; trusted-types mail-frame$/);
 });
+
+test('the static demo is published with its own headers, on its own paths only', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const toml = await readFile(new URL('../netlify.toml', import.meta.url), 'utf8');
+  const rules = toml.split('[[headers]]').slice(1).map((block) => [/for = "([^"]+)"/.exec(block)[1],
+    Object.fromEntries([...block.matchAll(/^ +([A-Za-z-]+) = "([^"]*)"$/gm)].map((m) => m.slice(1)))]);
+  // A rule that also matched /mail or /reader/* would add its policy to theirs.
+  assert.deepEqual(rules.map(([path]) => path), ['/', '/index.html', '/assets/*']);
+  for (const [, values] of rules.slice(0, 2)) {
+    assert.match(values['Content-Security-Policy'], /^default-src 'none'; script-src 'self'; /);
+    assert.match(values['Content-Security-Policy'], /; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types mail-frame$/);
+    assert.deepEqual([values['X-Frame-Options'], values['X-Content-Type-Options'], values['Referrer-Policy']], ['DENY', 'nosniff', 'no-referrer']);
+  }
+  assert.equal(rules[2][1]['X-Content-Type-Options'], 'nosniff');
+});
