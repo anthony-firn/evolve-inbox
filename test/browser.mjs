@@ -571,6 +571,15 @@ try {
     await page.keyboard.press('Enter');
     await page.getByRole('heading', { name: 'first.example.test inbox (2)', exact: true }).waitFor();
     assert.equal(await focused(page), 'row Older mail from the first inbox', 'focus moves to the first older message');
+    // Asked for while focus was on nothing (the button activated without focusing it), focus stays where it was.
+    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Inbox password' }).fill('browser-test-password');
+    await page.getByRole('button', { name: 'Open inbox', exact: true }).click();
+    await page.getByRole('heading', { name: 'first.example.test inbox (1)', exact: true }).waitFor();
+    assert.equal(await focused(page), 'nothing');
+    await page.getByRole('button', { name: 'Load older messages', exact: true }).dispatchEvent('click');
+    await page.getByRole('heading', { name: 'first.example.test inbox (2)', exact: true }).waitFor();
+    assert.equal(await focused(page), 'nothing', 'focus is not moved when it was not on the button');
     // No other site can frame the reader.
     const framer = await remote.newPage();
     await framer.goto(readerOrigin + '/framer/', { waitUntil: 'load' });

@@ -828,6 +828,8 @@ async function load() {
 }
 
 async function loadOlder(button) {
+  // Keyboard users carry on at the first message that was added, if focus was on the button and has not moved since.
+  const fromButton = document.activeElement === button;
   button.disabled = true;
   // Lock, sign-in and every refresh start a new version: a page that arrives after one of them is dropped.
   const version = loadVersion;
@@ -838,10 +840,10 @@ async function loadOlder(button) {
     const added = next.messages.filter((m) => !known.has(m.id));
     messages = messages.concat(added);
     older = next.next || null;
-    const fromButton = [button, document.body].includes(document.activeElement);
+    // Disabling the button may have taken focus off it, to the page.
+    const stayed = fromButton && [button, document.body].includes(document.activeElement);
     render();
-    // Keyboard users carry on at the first message that was added.
-    if (fromButton && added.length) rowFor(rowKey(added[0].id))?.focus();
+    if (stayed && added.length) rowFor(rowKey(added[0].id))?.focus();
   } catch (error) { if (version === loadVersion) { button.disabled = false; report(error); } }
 }
 
