@@ -233,6 +233,14 @@ try {
   await kb.keyboard.press('Enter');
   await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
   assert.equal(await focused(), 'H2 (no subject)');
+  // A reply to it says what it replies to.
+  await pressUntil('Shift+Tab', 'BUTTON Reply');
+  await kb.keyboard.press('Enter');
+  await kb.getByText('Replying to: (no subject)', { exact: true }).waitFor();
+  assert.equal(await kb.getByRole('textbox', { name: 'Subject' }).inputValue(), 'Re: (no subject)');
+  await kb.getByRole('button', { name: 'Cancel', exact: true }).focus();
+  await kb.keyboard.press('Enter');
+  await kb.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
   // The wide demo opens its first inbox message beside the Sent list too. Cancel on a reply to it reopens that inbox
   // message, wherever the list is.
   await pressUntil('Shift+Tab', 'BUTTON Sent');
@@ -404,6 +412,15 @@ try {
   assert.deepEqual(await live.locator('.reader .badge.good').allInnerTexts(), ['Sent, unsigned copy received'], 'green from the provider, not from the copy');
   assert.ok(!(await live.evaluate(() => JSON.stringify([{ ...sessionStorage }, { ...localStorage }]))).includes('re_fictional'), 'the key is not in browser storage');
   assert.ok(!JSON.stringify([...mailData]).includes('re_fictional_browser_key'), 'the key is not stored on the server');
+  // A sent record without a subject, as another inbox may serve, can still be followed up.
+  await live.route('**/mail/api/sent/sent-*', async (route) => { const { subject, ...record } = await (await route.fetch()).json(); return route.fulfill({ json: record }); }, { times: 1 });
+  await live.locator('.message-list .item').first().click();
+  await live.locator('.reader').getByRole('heading', { name: '(no subject)', exact: true }).waitFor();
+  await live.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await live.getByText('Replying to: (no subject)', { exact: true }).waitFor();
+  assert.equal(await live.getByRole('textbox', { name: 'Subject' }).inputValue(), 'Re: (no subject)');
+  await live.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await live.locator('.reader').getByRole('heading', { name: 'Re: Your new inbox is ready', exact: true }).waitFor();
   await live.getByRole('button', { name: 'Compose', exact: true }).click();
   await live.getByRole('textbox', { name: 'To' }).fill('sam@example.net');
   await live.getByRole('textbox', { name: 'Subject' }).fill('Hello');

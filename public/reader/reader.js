@@ -247,7 +247,7 @@ async function open(id, moveFocus = true) {
   reader.replaceChildren(
     el('div', { className: 'row' },
       el('button', { textContent: '← Inbox', onclick: back }),
-      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: replyAddresses(m), subject: reSubject(m.subject || ''), inReplyTo: m.id, replyingTo: m.subject, origin: { list: 'inbox', id: m.id } }) }) : '',
+      canSend() ? el('button', { textContent: 'Reply', onclick: () => compose({ to: replyAddresses(m), subject: reSubject(subjectOf(m)), inReplyTo: m.id, replyingTo: subjectOf(m), origin: { list: 'inbox', id: m.id } }) }) : '',
       who && who.role !== 'admin' ? '' : el('button', { textContent: 'Delete', disabled: !!demoMessages, title: demoMessages ? 'Read-only demonstration' : '', onclick: async (event) => {
         if (!confirm('Delete this message?')) return;
         const button = event.currentTarget;
@@ -397,7 +397,7 @@ async function openSent(id) {
     const heading = el('h2', { textContent: subjectOf(m), tabIndex: -1 });
     reader.replaceChildren(
       el('div', { className: 'row' }, toList(), canSend() ? el('button', { textContent: 'Follow up', onclick: () => compose({ to: names(m.to), cc: names(m.cc),
-        subject: reSubject(m.subject), inReplyTo: m.id, replyingTo: m.subject, origin: { list: 'sent', id: m.id } }) }) : ''),
+        subject: reSubject(subjectOf(m)), inReplyTo: m.id, replyingTo: subjectOf(m), origin: { list: 'sent', id: m.id } }) }) : ''),
       heading,
       el('div', { className: 'meta' },
         el('span', { textContent: 'From: ' + m.from }),
