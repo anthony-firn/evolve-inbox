@@ -40,4 +40,6 @@ test('compose runs the inbox as inbox_app, limited to the tables and sequence th
   assert.deepEqual(grants, [['SELECT, INSERT, UPDATE, DELETE', created('TABLE')], ['USAGE', 'SEQUENCE ' + created('SEQUENCE')]]);
   assert.match(role, /^ALTER ROLE inbox_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'app_password';$/m);
   assert.equal([...role.matchAll(/\b(GRANT|ALTER|CREATE)\b/g)].length, 4, 'one CREATE ROLE, one ALTER ROLE and two grants, nothing else');
+  // The password goes into the inbox's database URL unencoded: anything but unreserved URL characters stops the step.
+  assert.ok(role.includes(" OR :'app_password' !~ '^[A-Za-z0-9._~-]+$' AS app_password_bad \\gset\n"));
 });
