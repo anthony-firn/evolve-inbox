@@ -238,6 +238,18 @@ try {
   await live.keyboard.press('Tab');
   await live.evaluate(() => load());
   assert.equal(await focused(live), 'row Your new inbox is ready', 'a poll keeps focus on the message');
+  // The kept scroll belongs to one list: switching to Sent starts that list at its top.
+  await live.setViewportSize({ width: 1280, height: 200 });
+  await live.locator('.list').hover();
+  await live.mouse.wheel(0, 1000);
+  await live.waitForFunction(() => document.querySelector('.list').scrollTop > 0);
+  await live.getByRole('button', { name: 'Sent', exact: true }).focus();
+  await live.keyboard.press('Enter');
+  await live.getByText('Sent mail', { exact: true }).waitFor();
+  assert.deepEqual([await focused(live), await live.evaluate(() => document.querySelector('.list').scrollTop)], ['BUTTON Inbox', 0], 'the Sent list opens at its top');
+  await live.keyboard.press('Enter');
+  await live.getByRole('checkbox', { name: 'Has attachments' }).waitFor();
+  await live.setViewportSize({ width: 1280, height: 800 });
 
   // An attachment opened from its blob: URL would render in the inbox origin with the sender's content type,
   // so HTML or SVG could run script there. Attachments are always octet-stream, which is downloaded, not rendered.

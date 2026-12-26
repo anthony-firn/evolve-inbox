@@ -303,13 +303,14 @@ function renderList(list = document.querySelector('.message-list')) {
 const placeOf = (node) => node.key || [node.tagName, node.type, node.ariaLabel || node.textContent].join(' ');
 function render() {
   // Every redraw (Refresh, the 30-second poll, opening a message) rebuilds the page, so it carries over the reader's
-  // place: the focused control, the caret in a text field and how far the list is scrolled.
+  // place: the focused control, the caret in a text field and, while it shows the same list, how far the list is scrolled.
   const active = app.contains(document.activeElement) ? document.activeElement : null;
   const caret = active && [active.selectionStart, active.selectionEnd];
-  const scrolled = document.querySelector('.list')?.scrollTop || 0;
+  const shown = document.querySelector('.list');
+  const scrolled = shown && shown.view === view ? shown.scrollTop : 0;
   const search = el('input', { type: 'search', placeholder: 'Search mail', ariaLabel: 'Search mail', value: query, oninput: (event) => { query = event.target.value; renderList(); } });
   const filter = el('input', { type: 'checkbox', checked: attachmentsOnly, onchange: (event) => { attachmentsOnly = event.target.checked; renderList(); } });
-  const list = el('div', { className: 'list' }, el('div', { className: 'tools' }, search,
+  const list = el('div', { className: 'list', view }, el('div', { className: 'tools' }, search,
     view === 'sent' ? el('strong', { textContent: 'Sent mail' }) : el('label', { className: 'muted' }, filter, 'Has attachments'), el('span', { id: 'search-count', className: 'muted', role: 'status', ariaLive: 'polite' })), el('div', { className: 'message-list' }));
   const reader = document.querySelector('.reader') || el('div', { className: 'reader' });
   if (!current) reader.replaceChildren(el('p', { className: 'muted', textContent: 'Select a message to read it.' }));
