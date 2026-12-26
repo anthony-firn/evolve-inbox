@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createInbox } from '../src/inbox.mjs';
 import { oidcSettings, SESSION_COOKIE } from '../src/oidc.mjs';
 import { readIncoming } from '../src/incoming.mjs';
-import { addressesIn, createSender, deliver, replyAddresses, sendSettings } from '../src/outgoing.mjs';
+import { addressesIn, alignedDomain, createSender, deliver, replyAddresses, sendSettings } from '../src/outgoing.mjs';
 import { createPostgresStore } from '../src/postgres-store.mjs';
 import { memoryStore } from './memory-store.mjs';
 
@@ -454,6 +454,30 @@ test('Reply goes to the parsed Reply-To or From address, never to an address-lik
   assert.equal(replyAddresses({ from: '<hello@example.com> <attacker@evil.example>' }), '');
   const page = await (await t.call('')).data;
   assert.ok(page.includes(String(replyAddresses)), 'the reader uses the same function');
+});
+
+test('a DMARC pass vouches for the domain of the one parsed From address, or a parent of it at a dot; never a display name', async () => {
+  const t = setup();
+  const cases = {
+    'Display name': { from: one('attacker@evil.example', 'PayPal <service@paypal.com>'), dmarc: dmarcPass('evil.example') },
+    'Two From addresses': { from: { value: [{ address: 'service@paypal.com' }, { address: 'attacker@evil.example' }] }, dmarc: dmarcPass('paypal.com') },
+    'Subdomain': { from: one('alex@Mail.Example.org'), dmarc: dmarcPass('example.org') },
+    'Not aligned': { from: one('service@paypal.com'), dmarc: dmarcPass('evil.example') },
+    'Not at a dot': { from: one('service@example.com'), dmarc: dmarcPass('ample.com') },
+    'Look-alike': { from: one('service@p\u0430ypal.com'), dmarc: dmarcPass('p\u0430ypal.com') },
+    'No DMARC domain': { from: one('alex@example.org'), dmarc: { status: { result: 'pass' } } },
+  };
+  for (const [subject, fields] of Object.entries(cases)) await t.receive({ messageId: `<${subject.replace(/\W/g, '')}@example.test>`, subject, text: 'x', ...fields });
+  const list = await t.inbox();
+  const found = {};
+  for (const subject of Object.keys(cases)) found[subject] = alignedDomain((await t.call('/api/messages/' + list.find((m) => m.subject === subject).id)).data);
+  assert.deepEqual(found, { 'Display name': 'evil.example', 'Two From addresses': '', 'Subdomain': 'mail.example.org', 'Not aligned': '',
+    'Not at a dot': '', 'Look-alike': 'p\u0430ypal.com', 'No DMARC domain': '' });
+  // Mail stored before addresses and the DMARC domain were recorded vouches for nothing.
+  assert.equal(alignedDomain({ from: 'Alex <alex@example.org>', auth: { dmarc: 'pass', signed: true } }), '');
+  assert.equal(alignedDomain({ addresses: { from: ['alex@example.org'] }, dmarcDomain: 'org' }), '', 'a top-level domain alone is not enough');
+  const page = await (await t.call('')).data;
+  assert.ok(page.includes(String(alignedDomain)), 'the reader uses the same function');
 });
 
 // Storage fails right after the provider answers, so the record stays pending. The returned function repairs storage.

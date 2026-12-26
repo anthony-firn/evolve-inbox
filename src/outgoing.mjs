@@ -49,6 +49,19 @@ export function replyAddresses(message) {
   return ((parsed.replyTo && parsed.replyTo.length ? parsed.replyTo : parsed.from) || []).join(', ');
 }
 
+/** The domain a DMARC pass vouches for: that of the one parsed From address, when the provider's DMARC domain (the
+ * organizational domain of the From header) is that domain or a parent of it, at a dot. Else ''. Display names are never
+ * read, and domains compare in ASCII case only. Whether DMARC passed, and in a signed delivery, is the caller's check. The
+ * reader page runs this same function. */
+export function alignedDomain(message) {
+  const from = message && message.addresses && message.addresses.from;
+  if (!Array.isArray(from) || from.length !== 1 || typeof from[0] !== 'string' || from[0].lastIndexOf('@') < 1) return '';
+  const ascii = (value) => value.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+  const domain = ascii(from[0].slice(from[0].lastIndexOf('@') + 1));
+  const dmarc = typeof message.dmarcDomain === 'string' ? ascii(message.dmarcDomain) : '';
+  return dmarc.includes('.') && (domain === dmarc || domain.endsWith('.' + dmarc)) ? domain : '';
+}
+
 // Message-IDs as they may appear in headers: printable ASCII without spaces or brackets inside. Anything else from a
 // stored message, such as a line break, is dropped rather than copied into our headers.
 const MSG_ID = /<[!-;=?-~]{1,250}>/g;
@@ -374,9 +387,7 @@ export function createSender({ store, setting, now, fetch, providers = PROVIDERS
         ![...from, ...(item.addresses.to ?? []), ...(item.addresses.cc ?? [])].every(isAddress) ||
         lower(from[0]) !== lower(config.address)) return false;
     // mailauth reports the organizational domain of the From header, so ours or a parent of ours, at a dot.
-    const domain = lower(config.address.slice(config.address.lastIndexOf('@') + 1));
-    const dmarc = typeof item.dmarcDomain === 'string' ? item.dmarcDomain : '';
-    if (!dmarc.includes('.') || (domain !== dmarc && !domain.endsWith('.' + dmarc))) return false;
+    if (!alignedDomain(item)) return false;
     const delivered = single(item.messageId);
     if (!delivered) return false;
     const match = matchKey(item.subject, [...(item.addresses.to ?? []), ...(item.addresses.cc ?? [])], item.text);

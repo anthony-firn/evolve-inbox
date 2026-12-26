@@ -3,7 +3,7 @@ const app = document.getElementById('app');
 // with that frame's own restrictive policy. Browsers without Trusted Types get the same function.
 const frameHtml = { createHTML: (html) => '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:;">' + html };
 const mailFrame = window.trustedTypes ? trustedTypes.createPolicy('mail-frame', frameHtml) : frameHtml;
-const demoMessages = [{"id":"demo-welcome-001","receivedAt":1792926000000,"from":"Alex \u003calex@example.org>","to":"hello@example.com","recipients":["hello@example.com"],"addresses":{"from":["alex@example.org"],"to":["hello@example.com"],"cc":[],"replyTo":[]},"subject":"Your new inbox is ready","preview":"One place for mail sent to your own domain.","text":"Hi Morgan,\n\nYour new inbox is ready. Mail sent to your domain arrives here through an inbound webhook.\n\nOpen a message, check the sender authentication results, download an attachment, or switch to plain text.\n\nThese are fictional messages in a read-only demonstration.\n\nAlex","html":"\u003cdiv style=\"font-family:system-ui;color:#29231e;padding:24px\">\u003cp style=\"color:#d9480f;font-size:13px\">EVOLVE INBOX\u003c/p>\u003ch1>Your new inbox is ready.\u003c/h1>\u003cp>Hi Morgan,\u003c/p>\u003cp>One place for mail sent to your own domain, with a reader that stays out of the way.\u003c/p>\u003cul>\u003cli>Read formatted mail or plain text.\u003c/li>\u003cli>Download attachments.\u003c/li>\u003cli>Inspect the sender’s reported SPF, DKIM and DMARC results.\u003c/li>\u003c/ul>\u003cp>These messages are fictional. The demo cannot read or change the EvolveTech mailbox.\u003c/p>\u003cp>Alex\u003c/p>\u003c/div>","auth":{"spf":"pass","dkim":"pass","dmarc":"pass","signed":true},"attachments":[]},{"id":"demo-notes-0002","receivedAt":1792918800000,"from":"Sam \u003csam@example.net>","to":"projects@example.com","recipients":["projects@example.com"],"addresses":{"from":["sam@example.net"],"to":["projects@example.com"],"cc":[],"replyTo":[]},"subject":"Notes from our project review","preview":"The deployment notes are attached as a text file.","text":"Hi Morgan,\n\nThe deployment notes are attached as a text file.\n\nEverything in this demo uses reserved example domains. No real email or passwords are included.\n\nSam","html":"","auth":{"spf":"pass","dkim":"pass","dmarc":"pass","signed":true},"attachments":[{"filename":"project-notes.txt","contentType":"text/plain","size":74,"data":"RGVtbyBwcm9qZWN0IG5vdGVzCgpDb25maWd1cmUgeW91ciBkb21haW4sIHdlYmhvb2sgYW5kIHByaXZhdGUgaW5ib3ggcGFzc3dvcmQuCg=="}]},{"id":"demo-checks-003","receivedAt":1792911600000,"from":"Sender \u003csender@example.org>","to":"hello@example.com","recipients":["hello@example.com"],"addresses":{"from":["sender@example.org"],"to":["hello@example.com"],"cc":[],"replyTo":[]},"subject":"A message with a failed sender check","preview":"Authentication badges show what the forwarding provider reported.","text":"This fictional message demonstrates a failed sender check. The badges report the forwarding provider’s authentication results; the inbox does not compute these results itself.","html":"","auth":{"spf":"fail","dkim":"none","dmarc":"fail"},"attachments":[]}];
+const demoMessages = [{"id":"demo-welcome-001","receivedAt":1792926000000,"from":"Alex \u003calex@example.org>","to":"hello@example.com","recipients":["hello@example.com"],"addresses":{"from":["alex@example.org"],"to":["hello@example.com"],"cc":[],"replyTo":[]},"dmarcDomain":"example.org","subject":"Your new inbox is ready","preview":"One place for mail sent to your own domain.","text":"Hi Morgan,\n\nYour new inbox is ready. Mail sent to your domain arrives here through an inbound webhook.\n\nOpen a message, check the sender authentication results, download an attachment, or switch to plain text.\n\nThese are fictional messages in a read-only demonstration.\n\nAlex","html":"\u003cdiv style=\"font-family:system-ui;color:#29231e;padding:24px\">\u003cp style=\"color:#d9480f;font-size:13px\">EVOLVE INBOX\u003c/p>\u003ch1>Your new inbox is ready.\u003c/h1>\u003cp>Hi Morgan,\u003c/p>\u003cp>One place for mail sent to your own domain, with a reader that stays out of the way.\u003c/p>\u003cul>\u003cli>Read formatted mail or plain text.\u003c/li>\u003cli>Download attachments.\u003c/li>\u003cli>Inspect the sender’s reported SPF, DKIM and DMARC results.\u003c/li>\u003c/ul>\u003cp>These messages are fictional. The demo cannot read or change the EvolveTech mailbox.\u003c/p>\u003cp>Alex\u003c/p>\u003c/div>","auth":{"spf":"pass","dkim":"pass","dmarc":"pass","signed":true},"attachments":[]},{"id":"demo-notes-0002","receivedAt":1792918800000,"from":"Sam \u003csam@example.net>","to":"projects@example.com","recipients":["projects@example.com"],"addresses":{"from":["sam@example.net"],"to":["projects@example.com"],"cc":[],"replyTo":[]},"dmarcDomain":"example.net","subject":"Notes from our project review","preview":"The deployment notes are attached as a text file.","text":"Hi Morgan,\n\nThe deployment notes are attached as a text file.\n\nEverything in this demo uses reserved example domains. No real email or passwords are included.\n\nSam","html":"","auth":{"spf":"pass","dkim":"pass","dmarc":"pass","signed":true},"attachments":[{"filename":"project-notes.txt","contentType":"text/plain","size":74,"data":"RGVtbyBwcm9qZWN0IG5vdGVzCgpDb25maWd1cmUgeW91ciBkb21haW4sIHdlYmhvb2sgYW5kIHByaXZhdGUgaW5ib3ggcGFzc3dvcmQuCg=="}]},{"id":"demo-checks-003","receivedAt":1792911600000,"from":"Sender \u003csender@example.org>","to":"hello@example.com","recipients":["hello@example.com"],"addresses":{"from":["sender@example.org"],"to":["hello@example.com"],"cc":[],"replyTo":[]},"dmarcDomain":"example.org","subject":"A message with a failed sender check","preview":"Authentication badges show what the forwarding provider reported.","text":"This fictional message demonstrates a failed sender check. The badges report the forwarding provider’s authentication results; the inbox does not compute these results itself.","html":"","auth":{"spf":"fail","dkim":"none","dmarc":"fail"},"attachments":[]}];
 const mailboxLabel = "Evolve Inbox";
 const mailDomain = "";
 const signIn = {"oidc":false,"password":true};
@@ -57,6 +57,14 @@ function addressesIn(value) {
 function replyAddresses(message) {
   const parsed = (message && message.addresses) || {};
   return ((parsed.replyTo && parsed.replyTo.length ? parsed.replyTo : parsed.from) || []).join(', ');
+}
+function alignedDomain(message) {
+  const from = message && message.addresses && message.addresses.from;
+  if (!Array.isArray(from) || from.length !== 1 || typeof from[0] !== 'string' || from[0].lastIndexOf('@') < 1) return '';
+  const ascii = (value) => value.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+  const domain = ascii(from[0].slice(from[0].lastIndexOf('@') + 1));
+  const dmarc = typeof message.dmarcDomain === 'string' ? ascii(message.dmarcDomain) : '';
+  return dmarc.includes('.') && (domain === dmarc || domain.endsWith('.' + dmarc)) ? domain : '';
 }
 const canSend = () => !!(sending && sending.enabled) && (!who || who.role === 'admin');
 const reSubject = (subject) => subject.trim().toLowerCase().startsWith('re:') ? subject.trim() : 'Re: ' + subject.trim();
@@ -199,26 +207,42 @@ const checkTitles = {
   dkim: 'DKIM checks the signing domain, which can differ from the From address',
   dmarc: 'DMARC passes only when SPF or DKIM passed for the From address domain',
 };
-// Without a webhook signature, anyone holding the hook URL could have written these results: nothing is green then.
-function authBadges(auth) {
+// A host name in ASCII, so look-alike letters show as punycode (xn--...). '' for anything that is not only a host name.
+function asciiDomain(domain) {
+  try {
+    // Nothing else may hide in the text: no port, path, query or user name.
+    const url = new URL('http://' + domain);
+    return url.href === 'http://' + url.hostname + '/' && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(url.hostname) ? url.hostname : '';
+  } catch { return ''; }
+}
+// The domain a signed DMARC pass ties this message to, in ASCII: that of its one parsed From address (alignedDomain), never
+// text from a display name. '' when there is none, as for mail stored before addresses and the DMARC domain were recorded.
+function confirmedDomain(m) {
+  const auth = m && m.auth;
+  return auth && auth.signed === true && auth.dmarc === 'pass' ? asciiDomain(alignedDomain(m)) : '';
+}
+// Without a webhook signature, anyone holding the hook URL could have written these results: nothing is green then. A
+// DMARC pass is green only when it vouches for the From address's own domain.
+function authBadges(m) {
+  const auth = m.auth;
   const checks = ['spf', 'dkim', 'dmarc'];
   const signed = !!auth && auth.signed === true;
   const badges = checks.map((k) => {
     const v = auth && auth[k];
-    return el('span', { className: 'badge ' + (v === 'pass' ? (k === 'dmarc' && signed ? 'good' : '') : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: checkTitles[k] });
+    return el('span', { className: 'badge ' + (v === 'pass' ? (k === 'dmarc' && confirmedDomain(m) ? 'good' : '') : v ? 'bad' : ''), textContent: k.toUpperCase() + ' ' + (v || 'n/a'), title: checkTitles[k] });
   });
   if (!signed && checks.some((k) => auth && auth[k])) badges.push(el('span', { className: 'muted', textContent: 'reported, unsigned',
     title: 'The delivery carried no webhook signature, so these results are not verified. Setting MAIL_HOOK_SIGNING_KEY makes deliveries signed.' }));
   return badges;
 }
-// What the checks mean, in plain words, above the badges. Only a signed DMARC pass ties the mail to its From domain, and
-// even that says nothing about whether the sender can be trusted. A reported DMARC fail warns, signed or not.
-function authVerdict(auth) {
-  const failed = !!auth && auth.dmarc === 'fail';
-  const passed = !!auth && auth.signed === true && auth.dmarc === 'pass';
+// What the checks mean, in plain words, above the badges. A pass names the domain it vouches for, which says nothing about
+// whether the sender can be trusted. A reported DMARC fail warns, signed or not.
+function authVerdict(m) {
+  const failed = !!m.auth && m.auth.dmarc === 'fail';
+  const domain = confirmedDomain(m);
   return el('p', { className: 'verdict' + (failed ? ' bad' : ''), textContent: failed
     ? 'Sender check failed: this message may not be from who it says. Do not open its links or attachments or reply until you have checked with the sender another way.'
-    : passed ? 'Sender check passed: this message came from the domain in its From address. That alone does not mean the sender can be trusted.'
+    : domain ? 'Sender check passed: this message came from ' + domain + '. That alone does not mean the sender can be trusted.'
       : 'Sender not confirmed: the checks do not show that this message came from the domain in its From address. Be careful with its links and attachments.' });
 }
 
@@ -291,8 +315,8 @@ async function open(id, moveFocus = true) {
       m.cc ? el('span', { textContent: 'Cc: ' + m.cc }) : '',
       m.replyTo ? el('span', { textContent: 'Reply to: ' + m.replyTo }) : '',
       el('span', { className: 'muted', textContent: when(m.receivedAt) }),
-      authVerdict(m.auth),
-      el('div', {}, ...authBadges(m.auth))),
+      authVerdict(m),
+      el('div', {}, ...authBadges(m))),
     atts, toggles, body);
   m.html ? showHtml() : showText();
   if (moveFocus && focusFree(reader, id)) heading.focus();
