@@ -93,6 +93,18 @@ try {
   // Only DMARC ties a pass to the From domain; SPF and DKIM can pass for any domain the sender controls.
   assert.deepEqual(await page.locator('.reader .badge.good').allInnerTexts(), ['DMARC pass']);
   assert.equal(await page.locator('.reader').getByText('reported, unsigned').count(), 0, 'a signed delivery has no unsigned label');
+  // Above the badges, one line in plain words says what the checks show, and no more, and what to do. It is read first.
+  const verdicts = {
+    passed: 'Sender check passed: this message came from the domain in its From address. That alone does not mean the sender can be trusted.',
+    failed: 'Sender check failed: this message may not be from who it says. Do not open its links or attachments or reply until you have checked with the sender another way.',
+    unconfirmed: 'Sender not confirmed: the checks do not show that this message came from the domain in its From address. Be careful with its links and attachments.',
+  };
+  const verdictShown = async (verdict) => {
+    await page.locator('.reader').getByText(verdict, { exact: true }).waitFor();
+    const text = await page.locator('.reader').innerText();
+    return text.indexOf(verdict) < text.indexOf('SPF ') && Object.values(verdicts).filter((v) => text.includes(v)).length === 1;
+  };
+  assert.ok(await verdictShown(verdicts.passed), 'a signed DMARC pass');
   assert.ok(!(await page.getByRole('button', { name: /Your new inbox is ready/ }).innerText()).includes('📎'));
   assert.ok((await page.getByRole('button', { name: /Notes from our project review/ }).innerText()).includes('📎1'));
   assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), true);
@@ -108,11 +120,13 @@ try {
   await page.getByRole('button', { name: /A message with a failed sender check/ }).click();
   assert.ok(await page.locator('.reader .badge.bad').count() > 0);
   await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
+  assert.ok(await verdictShown(verdicts.failed), 'a DMARC fail, even unsigned');
   // A DMARC pass in an unsigned delivery could have been written by anyone holding the hook URL, so it is not green.
   await page.evaluate(() => { delete demoMessages[1].auth.signed; });
   await page.getByRole('button', { name: /Notes from our project review/ }).click();
   await page.locator('.reader').getByText('reported, unsigned', { exact: true }).waitFor();
   assert.equal(await page.locator('.reader .badge.good').count(), 0);
+  assert.ok(await verdictShown(verdicts.unconfirmed), 'an unsigned DMARC pass');
   await page.evaluate(() => { demoMessages[0].html += '<img src="https://example.org/tracker.gif"><script>parent.__mailExecuted = true;</script>'; });
   await page.getByRole('button', { name: /Your new inbox is ready/ }).click();
   await page.frameLocator('iframe').getByRole('heading', { name: 'Your new inbox is ready.' }).waitFor();

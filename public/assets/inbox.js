@@ -210,6 +210,16 @@ function authBadges(auth) {
     title: 'The delivery carried no webhook signature, so these results are not verified. Setting MAIL_HOOK_SIGNING_KEY makes deliveries signed.' }));
   return badges;
 }
+// What the checks mean, in plain words, above the badges. Only a signed DMARC pass ties the mail to its From domain, and
+// even that says nothing about whether the sender can be trusted. A reported DMARC fail warns, signed or not.
+function authVerdict(auth) {
+  const failed = !!auth && auth.dmarc === 'fail';
+  const passed = !!auth && auth.signed === true && auth.dmarc === 'pass';
+  return el('p', { className: 'verdict' + (failed ? ' bad' : ''), textContent: failed
+    ? 'Sender check failed: this message may not be from who it says. Do not open its links or attachments or reply until you have checked with the sender another way.'
+    : passed ? 'Sender check passed: this message came from the domain in its From address. That alone does not mean the sender can be trusted.'
+      : 'Sender not confirmed: the checks do not show that this message came from the domain in its From address. Be careful with its links and attachments.' });
+}
 
 async function open(id, moveFocus = true) {
   const version = ++viewVersion;
@@ -275,6 +285,7 @@ async function open(id, moveFocus = true) {
       m.cc ? el('span', { textContent: 'Cc: ' + m.cc }) : '',
       m.replyTo ? el('span', { textContent: 'Reply to: ' + m.replyTo }) : '',
       el('span', { className: 'muted', textContent: when(m.receivedAt) }),
+      authVerdict(m.auth),
       el('div', {}, ...authBadges(m.auth))),
     atts, toggles, body);
   m.html ? showHtml() : showText();
